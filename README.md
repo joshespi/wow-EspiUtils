@@ -58,6 +58,10 @@ Sorts the quest tracker by quest level (off by default), with the lowest level a
 
 Left-click **Sort** on the tracker header (or `/espiutils quests sort`) to sort once in your chosen direction, even with automatic sorting off. Right-click **Sort** to keep green and grey tracked quests. If none qualify, it keeps up to five of your lowest-level tracked quests regardless of sort direction. This is the same action as "Untrack non-green quests" in the options or `/espiutils quests keepeasy`.
 
+### Raw Materials
+
+Adds a panel beside the professions window that breaks the selected recipe down to raw materials for the number in the Create box: Need, Have and Short, plus the crafts in order (for example the bolts a Copper Modulator needs). "Use intermediates I already have" lets owned intermediates reduce the totals. Recipes are indexed as you open each profession, so open Mining once for Copper Bar to expand to ore. `/espiutils mats [count]` prints the breakdown to chat; `on | off | status | panel` control it.
+
 ### Mouseover Macros
 
 Keeps a character macro named `MO <spell>` for each spell in a per-class list:

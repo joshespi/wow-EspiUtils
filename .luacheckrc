@@ -5,7 +5,7 @@ codes = true
 read_globals = {
     -- namespaces and enums
     "C_ActionBar", "C_AddOns", "C_ChatInfo", "C_Container", "C_EquipmentSet", "C_Item", "C_Secrets",
-    "C_QuestLog", "C_Spell", "C_SpellBook", "C_Timer", "C_TooltipInfo", "C_UnitAuras", "Constants", "Enum", "Settings",
+    "C_QuestLog", "C_Spell", "C_SpellBook", "C_Timer", "C_TooltipInfo", "C_TradeSkillUI", "C_UnitAuras", "Constants", "Enum", "Settings",
     "bit",
     -- functions
     "AddQuestWatch", "RemoveQuestWatch", "GetNumQuestWatches", "GetQuestIndexForWatch", "GetQuestLogTitle", "ClearCursor", "CopyTable", "CreateFrame", "CreateMacro", "DeleteMacro", "EditMacro",
@@ -23,7 +23,7 @@ read_globals = {
     -- frames, mixins and constants
     "BagItemAutoSortButton", "ContainerFrameCombinedBags", "ContainerFrameContainer",
     "ContainerFrameSettingsManager", "GameTooltip", "ItemLocation", "SettingsPanel",
-    "UIParent", "UISpecialFrames", "BACKPACK_CONTAINER", "ITEM_CONJURED", "KEYRING_CONTAINER",
+    "ProfessionsFrame", "UIParent", "UISpecialFrames", "BACKPACK_CONTAINER", "ITEM_CONJURED", "KEYRING_CONTAINER",
     "LE_PARTY_CATEGORY_HOME", "LE_PARTY_CATEGORY_INSTANCE",
     "NUM_BAG_FRAMES", "NUM_CONTAINER_FRAMES", "NUM_TOTAL_BAG_FRAMES", "SOUNDKIT",
 }

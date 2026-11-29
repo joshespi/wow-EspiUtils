@@ -1,5 +1,9 @@
 ﻿# Changelog
 
+## 1.13.0
+
+- New Raw Materials panel beside the professions window. It expands the selected recipe, for the number in the Create box, down to raw materials (Need, Have, Short) and lists the crafts in order. "Use intermediates I already have" lets owned bolts or powder reduce the totals. `/espiutils mats [count]` prints the same breakdown. Recipes are indexed as you open each profession.
+
 ## 1.12.2
 
 - The Bag Rules group list (Top and Bottom groups) shows again. Since 1.10.0 it was squeezed to nothing under the buttons. It is now part of the page's own scrolling.

@@ -530,6 +530,21 @@ local function BuildQuests()
     AddDefaults(panel, qs.ResetDefaults)
 end
 
+local function BuildMaterials()
+    local panel = NewPage("materials", "Raw Materials")
+    AddNote(panel, "Adds a panel beside the professions window that breaks the selected recipe down to raw materials for the number in the Create box. Recipes are learned as you open each profession.")
+    local mats = EspiUtils.Materials
+    AddSettingCheck(panel, "Enable raw materials", nil, mats, "enabled", mats.SetEnabled)
+    AddChecks(panel, mats.GetSettings, mats.Set, {
+        { "showPanel", "Show the panel", "Also toggled by the Mats button on the professions window." },
+        { "countBank", "Count bank and reagent bank", "Unticked, only your bags count as owned." },
+        { "useIntermediates", "Use intermediates I already have", "Owned intermediates (bolts, powder) reduce the raw totals." },
+        { "expandOthers", "Expand other professions' recipes", "Break down reagents crafted by another profession once you've opened it." },
+    })
+    AddNote(panel, "/espiutils mats [count] prints the breakdown to chat.")
+    AddDefaults(panel, mats.ResetDefaults)
+end
+
 local function BuildBewsh()
     local panel = NewPage("bewsh", "Boosh (Level Up)")
     local bewsh = EspiUtils.Bewsh
@@ -785,6 +800,7 @@ function EspiUtils.InitializeOptions()
     BuildBags()
     BuildKeep()
     BuildQuests()
+    BuildMaterials()
     BuildMouseover()
     BuildBewsh()
     Register(BuildMain())
