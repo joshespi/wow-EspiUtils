@@ -1,5 +1,9 @@
 ﻿# Changelog
 
+## 1.13.1
+
+- Raw Materials panel sits clear of the profession tabs, its column headers line up with the numbers, and it no longer drops reagent slots the client types differently. `/espiutils mats debug` lists the selected recipe's reagent slots.
+
 ## 1.13.0
 
 - New Raw Materials panel beside the professions window. It expands the selected recipe, for the number in the Create box, down to raw materials (Need, Have, Short) and lists the crafts in order. "Use intermediates I already have" lets owned bolts or powder reduce the totals. `/espiutils mats [count]` prints the same breakdown. Recipes are indexed as you open each profession.

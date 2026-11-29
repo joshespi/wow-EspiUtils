@@ -49,11 +49,13 @@ end
 
 -- The basic reagents of a schematic as { { id, qty }, ... }.
 local function ReadReagents(schematic)
-    local basic = Enum and Enum.CraftingReagentType and Enum.CraftingReagentType.Basic or 1
+    -- Only optional and finishing slots are skipped; clients differ on how basic slots are typed.
+    local kinds = Enum and Enum.CraftingReagentType
+    local modifying, finishing = kinds and kinds.Modifying, kinds and kinds.Finishing
     local list = {}
     for _, slot in ipairs(schematic.reagentSlotSchematics or {}) do
         local reagent = slot.reagents and slot.reagents[1]
-        if reagent and reagent.itemID and (slot.reagentType == nil or slot.reagentType == basic)
+        if reagent and reagent.itemID and (slot.reagentType == nil or (slot.reagentType ~= modifying and slot.reagentType ~= finishing))
             and (slot.quantityRequired or 0) > 0 then
             list[#list + 1] = { id = reagent.itemID, qty = slot.quantityRequired }
         end
@@ -330,7 +332,7 @@ local function AttachPanel()
 
     panel = CreateFrame("Frame", nil, frame, "BackdropTemplate")
     panel:SetSize(PANEL_WIDTH, 90)
-    panel:SetPoint("TOPLEFT", frame, "TOPRIGHT", 6, -30)
+    panel:SetPoint("TOPLEFT", frame, "TOPRIGHT", 70, -30)
     panel:SetBackdrop({
         bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
         edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
@@ -343,10 +345,16 @@ local function AttachPanel()
     panel.title = NewText(panel, "GameFontNormal")
     panel.title:SetPoint("TOPLEFT", 10, -10)
     panel.title:SetWidth(PANEL_WIDTH - 20)
-    panel.columns = NewText(panel)
-    panel.columns:SetPoint("TOPLEFT", 188, -34)
-    panel.columns:SetWidth(PANEL_WIDTH - 198)
-    panel.columns:SetText("|cffffd100  Need   Have  Short|r")
+    panel.columns = CreateFrame("Frame", nil, panel)
+    panel.columns:SetAllPoints()
+    local previous
+    for _, label in ipairs({ "Need", "Have", "Short" }) do
+        local fs = NewText(panel.columns, nil, "RIGHT")
+        fs:SetWidth(40)
+        if previous then fs:SetPoint("LEFT", previous, "RIGHT", 6, 0) else fs:SetPoint("TOPLEFT", 188, -36) end
+        fs:SetText("|cffffd100" .. label .. "|r")
+        previous = fs
+    end
     panel.empty = NewText(panel)
     panel.empty:SetPoint("TOPLEFT", 10, -34)
     panel.empty:SetWidth(PANEL_WIDTH - 20)
@@ -361,7 +369,7 @@ local function AttachPanel()
 
     toggle = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
     toggle:SetSize(64, 20)
-    toggle:SetPoint("TOPLEFT", frame, "TOPRIGHT", 6, -6)
+    toggle:SetPoint("TOPLEFT", frame, "TOPRIGHT", 70, -6)
     toggle:SetScript("OnClick", function() SetPanelShown(not db.showPanel) end)
     EspiUtils.SetTooltip(toggle, function()
         return "Raw materials", "Shows the raw materials for the selected recipe and the number in the Create box."
@@ -471,6 +479,13 @@ function EspiUtils.HandleMaterialsCommand(action)
         local n = 0
         for _ in pairs(recipes) do n = n + 1 end
         Print(("%s, panel %s, %d recipes known."):format(EspiUtils.OnOff(db.enabled), EspiUtils.OnOff(db.showPanel), n))
+    elseif action == "debug" then
+        local schematic = selectedRecipe and TS.GetRecipeSchematic(selectedRecipe, false)
+        for i, slot in ipairs(schematic and schematic.reagentSlotSchematics or {}) do
+            local reagent = slot.reagents and slot.reagents[1]
+            Print(("slot %d: type %s, qty %s, item %s"):format(i, tostring(slot.reagentType),
+                tostring(slot.quantityRequired), tostring(reagent and reagent.itemID)))
+        end
     elseif action == "panel" then
         SetPanelShown(not db.showPanel)
     elseif action == "" or tonumber(action) then
