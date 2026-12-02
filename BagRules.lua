@@ -794,16 +794,16 @@ local function Step()
         return
     end
 
-    local moved, stuck = 0, 0
+    local ordered, stuck = 0, 0
     for i, region in ipairs(run.regions) do
         local n, err, s = OrderRegion(region, snaps[i])
         if err then return Stop(err) end
-        moved, stuck = moved + n, stuck + s
+        ordered, stuck = ordered + n, stuck + s
     end
     -- no moves issued: anything still out of place is a locked item
-    if moved == 0 then return Done(stuck) end
-    run.moves = run.moves + moved
-    Debug("pass %d: %d moves", run.passes, moved)
+    if ordered == 0 then return Done(stuck) end
+    run.moves = run.moves + ordered
+    Debug("pass %d: %d moves", run.passes, ordered)
 end
 
 local function Tick()

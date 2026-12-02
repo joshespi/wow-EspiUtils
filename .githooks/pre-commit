@@ -1,0 +1,22 @@
+#!/bin/sh
+# Runs luacheck before each commit, same version as CI (.github/workflows/lint.yml).
+# Enable once per clone:  git config core.hooksPath .githooks
+# Skip in a pinch:        git commit --no-verify
+
+# Only lint when Lua files or the lint config are staged.
+git diff --cached --name-only --diff-filter=ACMR | grep -qE '\.lua$|^\.luacheckrc$' || exit 0
+
+root=$(git rev-parse --show-toplevel)
+
+if command -v luacheck >/dev/null 2>&1; then
+    (cd "$root" && luacheck .)
+elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    MSYS_NO_PATHCONV=1 docker run --rm -v "$root:/data" -w /data \
+        ghcr.io/lunarmodules/luacheck:v1.2.0 .
+else
+    echo "pre-commit: luacheck not found and Docker isn't running; skipping lint." >&2
+    exit 0
+fi
+status=$?
+[ $status -ne 0 ] && echo "pre-commit: luacheck failed (exit $status). Fix the warnings above or commit with --no-verify." >&2
+exit $status
