@@ -115,25 +115,10 @@ local function RunModule(key, message)
     LEGACY[key].handler(message)
 end
 
-local MODULE_ALIASES = {
-    bags = "bags", bag = "bags",
-    keep = "keep", keepbags = "keep",
-    mouseover = "mouseover", mo = "mouseover",
-}
-
-local function PrintHelp()
-    Print("/espiutils (or /espi) options - open the settings")
-    Print("/espiutils food [on | off | status | lead <seconds> | test]")
-    Print("/espiutils rebuff [on | off | status | lead <seconds> | test]")
-    Print("/espiutils <posture|water|standup> [on | off | status | interval <minutes> | test]")
-    Print("/espiutils move [reset] - move and resize the alert banner (shared by all characters)")
-    Print("/espiutils bags [sort | stop | preview | on | off | log | debug | probe | help] - help lists the group toggles")
-    Print("/espiutils quests [on | off | status | sort | keepeasy | order [low | high]] - sort the quest tracker by level")
-    Print("/espiutils mats [count | on | off | status | panel] - raw materials of the selected profession recipe")
-    Print("/espiutils keep [on | off | status | blocked | blocked clear]")
-    Print("/espiutils mouseover [add | harm | del | list | sync] <spells>")
-    Print("/espiutils boosh (or bewsh) " .. EspiUtils.Bewsh.Usage .. " - level-up notification")
-    Print("/espiutils version")
+-- The legacy modules' handlers take the raw text after the command word, as their own
+-- slash commands always have.
+local function Legacy(key)
+    return function(_, _, rest) RunModule(key, rest) end
 end
 
 local function GetVersion()
@@ -151,54 +136,92 @@ local function HandleMove(action)
     end
 end
 
+local timedWords = {}
+for _, definition in ipairs(EspiUtils.Timed.List()) do
+    timedWords[#timedWords + 1] = definition.command
+end
+
+-- /espiutils <word> ..., in help order. names: the words that run it. run(action, value, rest, word):
+-- action is the lowercased second word, value the text after it, rest the text after the command
+-- word. usage: its help line, after "/espiutils ". options: the settings page that
+-- "/espiutils <word> options" (or config) opens.
+local COMMANDS = {
+    { names = { "options", "config", "settings" }, usage = "(or /espi) options - open the settings",
+        run = function() EspiUtils.OpenOptions() end },
+    { names = { "food" }, usage = "food [on | off | status | lead <seconds> | test]", options = "food",
+        run = function(action, value) EspiUtils.HandleFoodCommand(action, value) end },
+    { names = { "rebuff" }, usage = "rebuff [on | off | status | lead <seconds> | test]", options = "rebuff",
+        run = function(action, value) EspiUtils.HandleRebuffCommand(action, value) end },
+    { names = timedWords, options = "timed",
+        usage = ("<%s> [on | off | status | interval <minutes> | test]"):format(table.concat(timedWords, "|")),
+        run = function(action, value, _, word) EspiUtils.HandleTimedReminderCommand(word, action, value) end },
+    { names = { "move" }, usage = "move [reset] - move and resize the alert banner (shared by all characters)",
+        run = HandleMove },
+    { names = { "bags", "bag" }, options = "bags", run = Legacy("bags"),
+        usage = "bags [sort | stop | preview | on | off | log | debug | probe | help] - help lists the group toggles" },
+    { names = { "quests", "quest" }, options = "quests",
+        usage = "quests [on | off | status | sort | keepeasy | order [low | high]] - sort the quest tracker by level",
+        run = function(action, value) EspiUtils.HandleQuestSortCommand(action, value) end },
+    { names = { "mats", "materials" }, options = "materials",
+        usage = "mats [count | on | off | status | panel] - raw materials of the selected profession recipe",
+        run = function(action) EspiUtils.HandleMaterialsCommand(action) end },
+    { names = { "keep", "keepbags" }, options = "keep", run = Legacy("keep"),
+        usage = "keep [on | off | status | blocked | blocked clear]" },
+    { names = { "mouseover", "mo" }, options = "mouseover", run = Legacy("mouseover"),
+        usage = "mouseover [add | harm | del | list | sync] <spells>" },
+    { names = { "boosh", "bewsh" }, options = "bewsh",
+        usage = "boosh (or bewsh) " .. EspiUtils.Bewsh.Usage .. " - level-up notification",
+        run = function(action, value) EspiUtils.HandleBewshCommand(action, value) end },
+    { names = { "version" }, usage = "version",
+        run = function() Print("Version " .. GetVersion()) end },
+}
+
+local BY_NAME = {}
+for _, command in ipairs(COMMANDS) do
+    for _, name in ipairs(command.names) do BY_NAME[name] = command end
+end
+
+local function PrintHelp()
+    for _, command in ipairs(COMMANDS) do Print("/espiutils " .. command.usage) end
+end
+
+-- word: the lowercased command word; rest: the text after it, with its case kept (spell links
+-- and names).
+local function Run(word, rest)
+    local command = BY_NAME[word]
+    if not command then
+        PrintHelp()
+        return
+    end
+    local action, value = rest:match("^(%S*)%s*(.*)$")
+    action = action:lower()
+    if command.options and (action == "options" or action == "config") then
+        EspiUtils.OpenOptions(command.options)
+        return
+    end
+    command.run(action, value, rest, word)
+end
+
 SLASH_ESPIUTILS1 = "/espiutils"
 SLASH_ESPIUTILS2 = "/espi"
 SlashCmdList.ESPIUTILS = function(message)
-    -- Only the command words are lowercased: spell links and names in `rest` keep their case.
-    local command, rest = message:match("^%s*(%S*)%s*(.-)%s*$")
-    command = command:lower()
-    local action, value = rest:match("^(%S*)%s*(.*)$")
-    action = action:lower()
-
-    if command == "food" then
-        EspiUtils.HandleFoodCommand(action, value)
-    elseif command == "quests" or command == "quest" then
-        EspiUtils.HandleQuestSortCommand(action, value)
-    elseif command == "mats" or command == "materials" then
-        EspiUtils.HandleMaterialsCommand(action)
-    elseif command == "rebuff" then
-        EspiUtils.HandleRebuffCommand(action, value)
-    elseif command == "move" then
-        HandleMove(action)
-    elseif command == "bewsh" or command == "boosh" then
-        EspiUtils.HandleBewshCommand(action, value)
-    elseif command == "options" or command == "config" or command == "settings" then
-        EspiUtils.OpenOptions()
-    elseif command == "version" then
-        Print("Version " .. GetVersion())
-    elseif MODULE_ALIASES[command] then
-        RunModule(MODULE_ALIASES[command], rest)
-    elseif not EspiUtils.HandleTimedReminderCommand(command, action, value) then
-        PrintHelp()
-    end
+    local word, rest = message:match("^%s*(%S*)%s*(.-)%s*$")
+    Run(word:lower(), rest)
 end
 
 -- Short commands from the standalone addons keep working.
+local function Standalone(word)
+    return function(message) Run(word, strtrim(message or "")) end
+end
 SLASH_ESPIUTILS_BAGS1 = "/bagrules"
 SLASH_ESPIUTILS_BAGS2 = "/brules"
-SlashCmdList.ESPIUTILS_BAGS = function(m)
-    RunModule("bags", m)
-end
+SlashCmdList.ESPIUTILS_BAGS = Standalone("bags")
 SLASH_ESPIUTILS_KEEP1 = "/keepbags"
 SLASH_ESPIUTILS_KEEP2 = "/kbo"
-SlashCmdList.ESPIUTILS_KEEP = function(m)
-    RunModule("keep", m)
-end
+SlashCmdList.ESPIUTILS_KEEP = Standalone("keep")
 SLASH_ESPIUTILS_MO1 = "/momacro"
 SLASH_ESPIUTILS_MO2 = "/mouseovermacros"
-SlashCmdList.ESPIUTILS_MO = function(m)
-    RunModule("mouseover", m)
-end
+SlashCmdList.ESPIUTILS_MO = Standalone("mouseover")
 
 -- Retail addon compartment menu (TOC: AddonCompartmentFunc*).
 function EspiUtils_OnCompartmentClick()
@@ -213,6 +236,54 @@ function EspiUtils_OnCompartmentLeave()
     GameTooltip:Hide()
 end
 
+-- Saved-data migrations ---------------------------------------------------------
+
+-- Run in order, once per saved table: its schema field counts how many have run. Append only,
+-- never reorder or remove: a save from any older version must still upgrade. Each one should
+-- be safe to run twice (a hand-edited schema). Data the legacy Migrate copies in arrives on a
+-- later load, so BagRules and KeepBagsOpen still read their old shapes themselves.
+local CHARACTER_MIGRATIONS = {
+    -- 1: Food's hideResting started defaulting to on; existing characters were carried over.
+    function(db)
+        if not db.hideRestingMigrated then db.hideResting = true end
+        db.hideRestingMigrated = nil
+    end,
+    -- 2: the food tile position from before the shared banner.
+    function(db)
+        db.x, db.y = nil, nil
+    end,
+    -- 3: Food's settings sat at the top level, among the other modules' tables.
+    function(db)
+        local food = EspiUtils.SubTable(db, "food")
+        for _, key in ipairs({ "enabled", "hideResting", "lead" }) do
+            if food[key] == nil then food[key] = db[key] end
+            db[key] = nil
+        end
+    end,
+}
+
+local ACCOUNT_MIGRATIONS = {
+    -- 1: 1.7.0 to 1.9.x kept the banner position at tiles.banner, next to the older
+    -- per-reminder tile positions, which are dropped.
+    function(account)
+        if type(account.banner) ~= "table" then
+            local tiles = account.tiles
+            account.banner = type(tiles) == "table" and type(tiles.banner) == "table" and tiles.banner or nil
+        end
+        account.tiles = nil
+    end,
+}
+
+-- A save from a newer version (the addon was downgraded) keeps its higher schema.
+local function RunMigrations(db, migrations)
+    local done = type(db.schema) == "number" and db.schema or 0
+    if done >= #migrations then return end
+    for i = done + 1, #migrations do
+        migrations[i](db)
+    end
+    db.schema = #migrations
+end
+
 -- Loading ---------------------------------------------------------------------
 
 local events = CreateFrame("Frame")
@@ -223,6 +294,9 @@ events:SetScript("OnEvent", function(self, _, name)
     EspiUtilsDB = EspiUtilsDB or {}
     EspiUtilsAccountDB = EspiUtilsAccountDB or {}
     local settings, account = EspiUtilsDB, EspiUtilsAccountDB
+    -- Module inits can assume the current shape.
+    RunMigrations(settings, CHARACTER_MIGRATIONS)
+    RunMigrations(account, ACCOUNT_MIGRATIONS)
 
     EspiUtils.InitGeneral(EspiUtils.SubTable(account, "general"))
     EspiUtils.Banner.Init(account)

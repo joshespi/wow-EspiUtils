@@ -45,10 +45,25 @@ local DEFAULT_ICON = "Interface\\Icons\\Spell_Holy_WordFortitude"
 local events = CreateFrame("Frame")
 local settings
 local buffs -- this class's entries; nil when the class has none
-local timer
-local pending = false
 local rosterDirty = false
 local trackedIds = {} -- spell IDs of this class's buffs
+
+-- Aura cache -------------------------------------------------------------------------
+
+-- cache[unit][entry]: the tracked aura's expiration time (0 when it doesn't expire) or false
+-- when it is missing. A unit with no cache table is read again on the next scan.
+-- seen[unit]: the auraInstanceIDs found there, so a removal event can be matched.
+local cache, seen = {}, {}
+local trackedNames -- set of every entry's names; nil until built
+
+local function ForgetAuras(unit)
+    if unit then
+        cache[unit], seen[unit] = nil, nil
+    else
+        wipe(cache)
+        wipe(seen)
+    end
+end
 
 -- Group ----------------------------------------------------------------------------
 
@@ -77,6 +92,7 @@ local function RebuildGroup()
     groupUnits = units
     groupSet = {}
     for _, unit in ipairs(units) do groupSet[unit] = true end
+    ForgetAuras() -- unit tokens may now point at other players
 end
 
 -- Group members we can expect to buff: connected, alive, near enough to be seen.
@@ -92,20 +108,41 @@ local function Reachable(unit)
     return true
 end
 
+-- Scratch lists, refilled on every scan.
+local reachableList, manaList = {}, {}
+
 local function ManaUnits(list)
-    local units = {}
+    wipe(manaList)
     for _, unit in ipairs(list) do
-        if UnitPowerType(unit) == 0 then units[#units + 1] = unit end
+        if UnitPowerType(unit) == 0 then manaList[#manaList + 1] = unit end
     end
-    return units
+    return manaList
 end
 
-local function ReachableUnits()
-    local units = {}
-    for _, unit in ipairs(groupUnits) do
-        if Reachable(unit) then units[#units + 1] = unit end
+-- The unit's cache table, created (with its seen table) on first use.
+local function UnitCache(unit)
+    local unitCache = cache[unit]
+    if not unitCache then
+        unitCache = {}
+        cache[unit], seen[unit] = unitCache, {}
     end
-    return units
+    return unitCache
+end
+
+-- The unreachable aren't scanned, and their auras may change unseen: drop them so they are
+-- read again once back in range.
+local function ReachableUnits()
+    wipe(reachableList)
+    for _, unit in ipairs(groupUnits) do
+        if Reachable(unit) then
+            reachableList[#reachableList + 1] = unit
+            -- A cache table, even empty, lets AuraEventMatters skip the unit's other auras.
+            UnitCache(unit)
+        else
+            ForgetAuras(unit)
+        end
+    end
+    return reachableList
 end
 
 -- Buffs ------------------------------------------------------------------------
@@ -136,7 +173,19 @@ end
 
 local function ForgetNames()
     if not buffs then return end
-    for _, entry in ipairs(buffs) do entry.names, entry.iconId = nil, nil end
+    for _, entry in ipairs(buffs) do entry.names, entry.iconId, entry.texture = nil, nil, nil end
+    trackedNames = nil
+    ForgetAuras()
+end
+
+local function TrackedNames()
+    if not trackedNames then
+        trackedNames = {}
+        for _, entry in ipairs(buffs) do
+            for _, name in ipairs(EntryNames(entry)) do trackedNames[name] = true end
+        end
+    end
+    return trackedNames
 end
 
 -- The first matching aura on unit, or nil. A second return of true means the
@@ -147,6 +196,50 @@ local function FindAura(unit, names, filter)
         if IsSecret(aura) then return nil, true end
         if aura then return aura end
     end
+end
+
+-- The entry's cached expiration on unit (see cache), reading the aura when not cached.
+-- A second return of true means the client would not tell us.
+local function EntryExpiration(unit, entry, names)
+    local unitCache = UnitCache(unit)
+    local expiration = unitCache[entry]
+    if expiration ~= nil then return expiration end
+    local aura, secret = FindAura(unit, names, entry.mine and "HELPFUL|PLAYER" or "HELPFUL")
+    if secret then return nil, true end
+    if aura then
+        expiration = aura.expirationTime
+        if IsSecret(expiration) then return nil, true end
+        expiration = expiration or 0
+        local id = aura.auraInstanceID
+        if id and not IsSecret(id) then seen[unit][id] = true else seen[unit].any = true end
+    else
+        expiration = false
+    end
+    unitCache[entry] = expiration
+    return expiration
+end
+
+local function SeenAny(unitSeen, ids)
+    if not ids or #ids == 0 then return false end
+    if unitSeen.any then return true end
+    for _, id in ipairs(ids) do
+        if IsSecret(id) or unitSeen[id] then return true end
+    end
+    return false
+end
+
+-- Whether a UNIT_AURA payload can touch a tracked buff on unit. Without one (older clients),
+-- or when a field is hidden, every event counts.
+local function AuraEventMatters(unit, info)
+    if not info or info.isFullUpdate or not cache[unit] then return true end
+    if info.addedAuras then
+        local names = TrackedNames()
+        for _, aura in ipairs(info.addedAuras) do
+            local name = aura.name
+            if IsSecret(name) or names[name] then return true end
+        end
+    end
+    return SeenAny(seen[unit], info.updatedAuraInstanceIDs) or SeenAny(seen[unit], info.removedAuraInstanceIDs)
 end
 
 -- Returns state, entry, unit, remaining, nextCheck. state is "missing" for a buff that has
@@ -168,14 +261,11 @@ local function GetRebuffState(lead)
                 reachable = reachable or ReachableUnits()
                 units = entry.manaOnly and ManaUnits(reachable) or reachable
             end
-            local filter = entry.mine and "HELPFUL|PLAYER" or "HELPFUL"
             for _, unit in ipairs(units) do
-                local aura, secret = FindAura(unit, names, filter)
+                local expiration, secret = EntryExpiration(unit, entry, names)
                 if secret then return end
-                if aura then
-                    local expiration = aura.expirationTime
-                    if IsSecret(expiration) then return end
-                    local remaining = (expiration or 0) > 0 and expiration - GetTime() or 0
+                if expiration then
+                    local remaining = expiration > 0 and expiration - GetTime() or 0
                     if remaining > lead then
                         local wait = remaining - lead
                         if not nextCheck or wait < nextCheck then nextCheck = wait end
@@ -202,27 +292,6 @@ local function OnWhom(unit)
     return " on " .. name
 end
 
--- entry: the buff being shown, whose spell icon replaces the default one.
--- preview: ignore the hide options (the Preview button and /espiutils rebuff test); returns
--- false when the preview is blocked.
-local function ShowReminder(message, entry, preview)
-    local texture = entry and entry.iconId and C_Spell.GetSpellTexture and C_Spell.GetSpellTexture(entry.iconId)
-    local alert = { key = "rebuff", title = "Rebuff", text = message, icon = texture or DEFAULT_ICON }
-    if preview then return EspiUtils.Banner.Preview(alert) end
-    EspiUtils.Banner.Push(alert)
-end
-
-local function HideReminder()
-    EspiUtils.Banner.Dismiss("rebuff")
-end
-
-local function CancelTimer()
-    if timer then
-        timer:Cancel()
-        timer = nil
-    end
-end
-
 -- UNIT_AURA only matters while the reminder is on and out of combat. Solo and in a party it
 -- is registered for the player and party units only; a raid needs the global event, filtered
 -- by groupSet. auraMode: "party", "raid" or nil (not registered).
@@ -234,6 +303,7 @@ local function TrackAuras()
     local mode = settings.enabled and not EspiUtils.Banner.InCombat() and (IsInRaid and IsInRaid() and "raid" or "party") or nil
     if mode == auraMode then return end
     auraMode = mode
+    ForgetAuras() -- events were missed while unregistered, or come from other units now
     if mode == "raid" then events:RegisterEvent("UNIT_AURA") else events:UnregisterEvent("UNIT_AURA") end
     for i, frame in ipairs(auraFrames) do
         if mode == "party" then
@@ -244,56 +314,46 @@ local function TrackAuras()
     end
 end
 
-local function UpdateReminder()
-    CancelTimer()
-    if not buffs then
-        HideReminder()
-        return
+-- The entry's spell texture, cached with its names so countdown ticks don't look it up again.
+local function EntryTexture(entry)
+    if not entry.texture and entry.iconId and C_Spell.GetSpellTexture then
+        entry.texture = C_Spell.GetSpellTexture(entry.iconId)
     end
-    TrackAuras() -- follows SetEnabled
-    -- While the banner can't show it (combat, hide options), skip the group aura scan and
-    -- the countdown; the banner's visibility listener runs this again once it can.
-    if not settings.enabled or (settings.hideResting and IsResting()) or not EspiUtils.Banner.CanShow() then
-        HideReminder()
-        return
-    end
+    return entry.texture
+end
 
+-- Evaluates the rebuff state for the shared reminder: text, icon (the shown buff's spell) and delay.
+local function Evaluate()
     local state, entry, unit, remaining, nextCheck = GetRebuffState(settings.lead)
     local name = entry and entry.names[1]
-    local delay = nextCheck
+    local icon = entry and EntryTexture(entry)
     if state == "missing" then
-        ShowReminder(("%s missing%s"):format(name, OnWhom(unit)), entry)
+        return ("%s missing%s"):format(name, OnWhom(unit)), icon, nextCheck
     elseif state == "expiring" then
-        local text
-        text, delay = EspiUtils.FormatCountdown(remaining) -- ticks once a second
-        ShowReminder(("%s%s expires in %s"):format(name, OnWhom(unit), text), entry)
-    else
-        HideReminder()
+        local text, delay = EspiUtils.FormatCountdown(remaining) -- ticks once a second
+        return ("%s%s expires in %s"):format(name, OnWhom(unit), text), icon, delay
     end
     -- Aura and roster events cover every other change.
-    if delay then
-        timer = C_Timer.NewTimer(math.max(0.05, delay), UpdateReminder)
-    end
+    return nil, nil, nextCheck
 end
 
 -- API, shared by the slash command and the options screen ---------------------------
 
 local rebuffOptions = {
     key = "rebuff", command = "rebuff", label = "Rebuff",
+    title = "Rebuff", icon = DEFAULT_ICON,
     defaults = DEFAULTS, maxLead = MAX_LEAD,
     settings = function() return settings end,
-    update = UpdateReminder,
+    ready = function() return buffs ~= nil end,
+    track = TrackAuras,
+    evaluate = Evaluate,
+    canPreview = function() return buffs ~= nil end,
     previewNote = ", for classes with tracked buffs",
     statusExtra = function() return buffs and "" or " No buffs are tracked for this class." end,
-    preview = function()
-        if not buffs or not ShowReminder("Preview", nil, true) then return false end
-        CancelTimer()
-        timer = C_Timer.NewTimer(5, UpdateReminder)
-        return true
-    end,
 }
 EspiUtils.Rebuff = EspiUtils.NewBuffReminderAPI(rebuffOptions)
 EspiUtils.Rebuff.HasBuffs = function() return buffs ~= nil end
+local UpdateReminder = EspiUtils.Rebuff.Update
 
 function EspiUtils.HandleRebuffCommand(action, value)
     EspiUtils.HandleBuffReminderCommand(rebuffOptions, action, value)
@@ -302,7 +362,6 @@ end
 -- Events -------------------------------------------------------------------------
 
 local function OnSettled()
-    pending = false
     -- Roster events come in bursts: rebuild the group once, here.
     if rosterDirty then
         rosterDirty = false
@@ -312,12 +371,7 @@ local function OnSettled()
 end
 
 -- Event bursts update once after they settle.
-local function Schedule()
-    if not pending then
-        pending = true
-        C_Timer.After(0.2, OnSettled)
-    end
-end
+local Schedule = EspiUtils.Debounce(OnSettled, 0.2)
 
 -- Remembers this class's spell IDs and asks the client to load their names.
 local function TrackSpells()
@@ -341,30 +395,21 @@ local function WatchSpellData()
     events:UnregisterEvent("SPELL_DATA_LOAD_RESULT")
 end
 
--- Rescan only when the banner's answer changed (combat, death, mounting with "Hide while
--- mounted", ...) or on entering the world; aura, roster and resting events cover the rest.
-local couldShow
-EspiUtils.Banner.OnVisibilityChanged(function(event, canShow)
-    if not buffs then return end
-    TrackAuras() -- nothing shows in combat, so auras aren't tracked then
-    if event == "PLAYER_ENTERING_WORLD" or (canShow ~= couldShow and IsPlayerInWorld()) then
-        couldShow = canShow
-        UpdateReminder()
+-- Only the player and group members matter; in a raid the rest of the world is noise. An
+-- event that can change a tracked buff drops that unit's cache, so only it is read again.
+local function OnAura(_, _, unit, info)
+    if groupSet[unit] and AuraEventMatters(unit, info) then
+        ForgetAuras(unit)
+        Schedule()
     end
-end)
-
-local function OnAura(_, _, unit)
-    -- Only the player and group members matter; in a raid the rest of the world is noise.
-    if groupSet[unit] then Schedule() end
 end
 
 -- store: the character settings table (EspiUtilsDB).
 function EspiUtils.InitializeRebuff(store)
     settings = EspiUtils.SubTable(store, "rebuff")
-    EspiUtils.ApplyDefaults(settings, DEFAULTS)
-    if not EspiUtils.IsWholeInRange(settings.lead, 0, MAX_LEAD) then
-        settings.lead = DEFAULTS.lead
-    end
+    EspiUtils.ApplyDefaults(settings, DEFAULTS, { valid = {
+        lead = function(v) return EspiUtils.IsWholeInRange(v, 0, MAX_LEAD) end,
+    } })
 
     buffs = CLASS_BUFFS[EspiUtils.PlayerClass]
     -- Without these APIs the state can never be read.
@@ -390,9 +435,9 @@ function EspiUtils.InitializeRebuff(store)
     if IsPlayerInWorld() then UpdateReminder() end
 end
 
-events:SetScript("OnEvent", function(self, event, unit)
+events:SetScript("OnEvent", function(self, event, unit, info)
     if event == "UNIT_AURA" then
-        OnAura(self, event, unit)
+        OnAura(self, event, unit, info)
     elseif event == "GROUP_ROSTER_UPDATE" then
         rosterDirty = true
         Schedule()
@@ -408,8 +453,8 @@ events:SetScript("OnEvent", function(self, event, unit)
             Schedule()
         end
     elseif event == "ADDON_RESTRICTION_STATE_CHANGED" then
-        HideReminder()
-        C_Timer.After(0, UpdateReminder)
+        ForgetAuras()
+        EspiUtils.Rebuff.OnRestrictionChanged()
     elseif event == "PLAYER_UPDATE_RESTING" then
         UpdateReminder()
     end

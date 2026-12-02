@@ -160,7 +160,7 @@ local function Pick()
     for i = #queue, 1, -1 do
         local e = queue[i]
         -- Started alerts were interrupted mid-display (combat): they resume instead.
-        if e.alert.duration and not e.startedAt and e ~= current and now - e.queuedAt > MAX_WAIT then
+        if e.alert.duration and not e.alert.hold and not e.startedAt and e ~= current and now - e.queuedAt > MAX_WAIT then
             Remove(e)
         end
     end
@@ -178,8 +178,18 @@ local function Pick()
     end
 end
 
+-- What the frame shows now, so a countdown tick only touches what changed.
+local shown = {}
+local function SetIfChanged(field, value, widget, method)
+    if shown[field] ~= value then
+        shown[field] = value
+        widget[method](widget, value)
+    end
+end
+
 function Render()
     if unlocked then
+        wipe(shown) -- the move hint overwrites what the cache describes
         title:SetText("Alerts")
         detail:SetText(MOVE_HINT)
         icon:SetTexture(IDLE_ICON)
@@ -197,35 +207,30 @@ function Render()
     local alert = entry.alert
     local appeared = entry ~= current or not frame:IsShown()
     current = entry
-    title:SetText(alert.title)
-    detail:SetText(alert.text or "")
-    icon:SetTexture(alert.icon or IDLE_ICON)
-    frame:EnableMouse(alert.duration ~= nil)
+    SetIfChanged("title", alert.title, title, "SetText")
+    SetIfChanged("text", alert.text or "", detail, "SetText")
+    SetIfChanged("icon", alert.icon or IDLE_ICON, icon, "SetTexture")
+    SetIfChanged("mouse", alert.duration ~= nil, frame, "EnableMouse")
     frame:Show()
     -- The one place the alert sound plays: whenever a different alert comes on screen.
     if appeared and EspiUtils.General.GetSettings().sound then
         EspiUtils.General.PlaySound()
     end
     if alert.duration and not entry.timer then
+        -- First time on screen since it was pushed (a resume after combat isn't).
+        if not entry.startedAt and alert.onShow then xpcall(alert.onShow, geterrorhandler()) end
         entry.startedAt = GetTime()
         entry.timer = C_Timer.NewTimer(entry.left or alert.duration, function() Expire(entry) end)
     end
 end
 
 -- Events arrive in bursts (several frames react to the same one): render once, next frame.
-local renderQueued = false
-local function DeferredRender()
-    renderQueued = false
-    Render()
-end
-local function RequestRender()
-    if renderQueued then return end
-    renderQueued = true
-    C_Timer.After(0, DeferredRender)
-end
+local RequestRender = EspiUtils.Debounce(Render)
 
--- alert: { key, title, text, icon, duration, timed, preview, onRightClick, tooltip = { title, text } }
--- timed: wait while AFK and obey "hide in instances"; preview: ignore the hide options.
+-- alert: { key, title, text, icon, duration, timed, hold, preview, onShow, onRightClick, tooltip = { title, text } }
+-- timed: wait while AFK and obey "hide in instances"; hold: wait for as long as it takes instead
+-- of being dropped after MAX_WAIT; preview: ignore the hide options. onShow (alerts with a
+-- duration): runs when the alert first comes on screen, not when it resumes after combat.
 -- Pushing a key that is already queued or showing replaces it. The banner redraws on the
 -- next frame, so a burst of pushes (countdown ticks, Banner.Test) renders once.
 function Banner.Push(alert)
@@ -241,6 +246,20 @@ function Banner.Push(alert)
     end
     entry.alert = alert
     RequestRender()
+end
+
+-- For countdown ticks: changes the text of the alert queued under key in place. Unlike
+-- Push it keeps the alert's timer and place, and never replays the sound; only the detail
+-- line is redrawn, and only if that alert is on screen. False when key isn't queued (Push
+-- it instead). Other fields (title, icon) need a Push.
+function Banner.Update(key, text)
+    local entry = Find(key)
+    if not entry then return false end
+    entry.alert.text = text
+    if entry == current and not unlocked and frame:IsShown() then
+        SetIfChanged("text", text or "", detail, "SetText")
+    end
+    return true
 end
 
 -- Pushes alert as a preview (ignores the hide options). False, and nothing queued, when
@@ -423,14 +442,7 @@ end)
 
 -- account: EspiUtilsAccountDB. Hand-edited or corrupt values fall back to defaults.
 function Banner.Init(account)
-    -- 1.7.0 to 1.9.x kept the position at account.tiles.banner; the older per-reminder
-    -- tile positions in that table are dropped.
-    if type(account.banner) ~= "table" then
-        local tiles = account.tiles
-        account.banner = type(tiles) == "table" and type(tiles.banner) == "table" and tiles.banner or {}
-    end
-    account.tiles = nil
-    layout = account.banner
+    layout = EspiUtils.SubTable(account, "banner")
     if type(layout.x) ~= "number" or type(layout.y) ~= "number" then layout.x, layout.y = nil, nil end
     if not ValidScale(layout.scale) then layout.scale = nil end
     Place()

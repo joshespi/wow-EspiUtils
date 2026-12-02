@@ -382,17 +382,30 @@ local function Compare(a, b, rank)
     return a.link < b.link -- equal link and count means equal key: interchangeable
 end
 
--- one record per occupied position; empty positions stay nil (the table has holes)
-local function Scan(region, sets, rules)
-    local recs = {}
+-- One record per occupied position; empty positions stay nil (the table has holes).
+-- recs and moved (optional): the previous pass's records and the set of slots it moved. Only
+-- moved slots and slots whose item changed are classified again; the rest keep their record
+-- with a fresh lock state. The second return is true when a slot the sort didn't move changed.
+local function Scan(region, sets, rules, recs, moved)
+    local fresh = not recs
+    recs = recs or {}
+    local changed = false
     for i = 1, region.n do
         local s = region.slots[i]
         local info = C_Container.GetContainerItemInfo(s.bag, s.slot)
-        if info and info.itemID then
+        local old = recs[i]
+        if not (info and info.itemID) then
+            recs[i] = nil
+            if old and not moved[s] then changed = true end
+        elseif old and not moved[s] and old.link == (info.hyperlink or tostring(info.itemID))
+            and old.count == (info.stackCount or 1) then
+            old.locked = info.isLocked
+        else
+            if not fresh and not moved[s] then changed = true end
             recs[i] = Classify(s.bag, s.slot, info, sets, region.general, rules)
         end
     end
-    return recs
+    return recs, changed
 end
 
 -- Regions -------------------------------------------------------------------
@@ -457,7 +470,7 @@ end
 
 local function AllSlots(bag)
     local slots = {}
-    for slot = 1, C_Container.GetContainerNumSlots(bag) do
+    for slot = 1, EspiUtils.NumSlots(bag) do
         slots[slot] = { bag = bag, slot = slot }
     end
     return slots
@@ -534,15 +547,18 @@ local function Done(stuck)
         message = ("sorted: %d moves, %d merges, %d passes, %.1fs"):format(
             run.moves, run.merges, run.passes, GetTime() - run.start)
     end
-    local locked = stuck > 0 and ("%d locked items not moved"):format(stuck)
+    local locked = stuck > 0 and ("%d locked items not moved"):format(stuck) or nil
     local result = locked and (message .. "; " .. locked) or message
-    if db.debug or run.verbose then
-        Say(result)
-    else
-        Log(result)
-        if locked then Print(locked) end
-    end
+    local onDone = run.onDone
     Stop()
+    Log(result)
+    if onDone then
+        onDone(result, locked)
+    elseif db.debug then
+        Print(result)
+    elseif locked then
+        Print(locked)
+    end
 end
 
 -- Swap two slots, move into an empty one, or merge (amount splits off just what
@@ -568,6 +584,7 @@ local function Move(a, b, amount)
     end
     run.pending[#run.pending + 1] = a
     run.pending[#run.pending + 1] = b
+    run.moved[a], run.moved[b] = true, true
     return true
 end
 
@@ -659,8 +676,11 @@ end
 
 -- swaps each wrong position into place, touching a slot at most once.
 -- Returns the moves issued, an error, and the locked items that are out of place.
+-- Swaps keep the region's set of records, so its desired layout is kept until a merge, a fill
+-- or an outside change (Step clears region.des).
 local function OrderRegion(region, recs)
-    local des = BuildDesired(region, recs, run.layout)
+    region.des = region.des or BuildDesired(region, recs, run.layout)
+    local des = region.des
     local sources = Sources(region, recs, des)
     local used, moves, stuck = {}, 0, 0
     for i = 1, region.n do
@@ -737,20 +757,29 @@ local function Step()
     end
     run.lockSince = nil
     run.pending = {}
+    local moved = run.moved
+    run.moved = {}
 
     if run.passes >= MAX_PASSES then
         return Stop("gave up after " .. MAX_PASSES .. " passes")
     end
     run.passes = run.passes + 1
 
-    local snaps, merged = {}, 0
+    -- Records carry over between passes; only what moved or changed is read again.
+    local snaps, merged = run.snaps, 0
     for i, region in ipairs(run.regions) do
-        snaps[i] = Scan(region, run.sets, run.rules)
+        local changed
+        snaps[i], changed = Scan(region, run.sets, run.rules, snaps[i], moved)
+        if changed or run.reshaped then region.des = nil end
+    end
+    run.reshaped = false
+    for i, region in ipairs(run.regions) do
         local n, err = MergeRegion(region, snaps[i])
         if err then return Stop(err) end
         merged = merged + n
     end
     if merged > 0 then -- let the merges land, then re-snapshot
+        run.reshaped = true -- counts changed: rebuild the desired layouts
         run.merges = run.merges + merged
         Debug("pass %d: %d merges", run.passes, merged)
         return
@@ -759,6 +788,7 @@ local function Step()
     local filled, ferr = FillSpecialBags(snaps)
     if ferr then return Stop(ferr) end
     if filled > 0 then -- let the moves land, then re-snapshot
+        run.reshaped = true -- items changed region
         run.moves = run.moves + filled
         Debug("pass %d: %d items to reagent/profession bags", run.passes, filled)
         return
@@ -792,9 +822,10 @@ local function Supported()
     return false
 end
 
--- verbose: print the result even with debug off (the sort command and the Sort now button;
--- the Clean Up click stays quiet).
-local function Sort(verbose)
+-- onDone(result, locked): runs when the sort finishes, after the result is logged, with the
+-- result line and the locked-items note (nil when none). Without it the sort stays quiet (the
+-- Clean Up click): chat gets the result only with debug on, and otherwise just the locked note.
+local function Sort(onDone)
     if run then
         Say("already sorting")
         return
@@ -837,10 +868,10 @@ local function Sort(verbose)
         if section.setting then rules[section.setting] = db[section.setting] end
     end
     run = {
-        verbose = verbose,
+        onDone = onDone,
         regions = regions, sets = BuildSets(), layout = SortLayout(), rules = rules,
         passes = 0, moves = 0, merges = 0,
-        tried = {}, fillTried = {}, pending = {}, start = GetTime(),
+        tried = {}, fillTried = {}, pending = {}, moved = {}, snaps = {}, start = GetTime(),
     }
     run.ticker = C_Timer.NewTicker(STEP_INTERVAL, Tick)
 end
@@ -904,7 +935,8 @@ local function WithBagsShown(fn)
     end)
 end
 
-local function SortNow() WithBagsShown(function() Sort(true) end) end
+-- The sort command and the Sort now button say how it went.
+local function SortNow() WithBagsShown(function() Sort(Print) end) end
 local function PreviewNow() WithBagsShown(Preview) end
 
 -- Probe ---------------------------------------------------------------------
@@ -959,7 +991,7 @@ local bankOpen = false
 local function DepositReagents()
     local sent = 0
     for bag = Enum.BagIndex.Backpack, Enum.BagIndex.ReagentBag do
-        for slot = 1, C_Container.GetContainerNumSlots(bag) do
+        for slot = 1, EspiUtils.NumSlots(bag) do
             local info = C_Container.GetContainerItemInfo(bag, slot)
             if info and not info.isLocked and StaticInfo(info.itemID).reagent then
                 C_Container.UseContainerItem(bag, slot, nil, Enum.BankType and Enum.BankType.Character)
@@ -989,12 +1021,7 @@ end
 
 -- Button hook ---------------------------------------------------------------
 
-local function HookButton()
-    local btn = BagItemAutoSortButton
-    if not btn then
-        Print("Clean Up button not found, use /espiutils bags sort")
-        return
-    end
+local function HookButton(btn)
     local blizzardClick = btn:GetScript("OnClick")
     btn:SetScript("OnClick", function(self, ...)
         if IsShiftKeyDown() or not db.enabled then
@@ -1021,7 +1048,9 @@ end
 
 frame:SetScript("OnEvent", function(_, event, arg1)
     if event == "PLAYER_LOGIN" then
-        HookButton()
+        EspiUtils.WhenFrame(function() return BagItemAutoSortButton end, nil, HookButton, {
+            missing = function() Print("Clean Up button not found, use /espiutils bags sort") end,
+        })
     elseif event == "BAG_UPDATE_DELAYED" then
         FinishDeposit()
     elseif event == "PLAYER_REGEN_DISABLED" then
@@ -1063,7 +1092,7 @@ EspiUtils.Bags = {
     Sort = SortNow,
     Preview = PreviewNow,
     ResetDefaults = function()
-        EspiUtils.ApplyDefaults(db, defaults, true)
+        EspiUtils.ApplyDefaults(db, defaults, { overwrite = true })
         db.order = DefaultOrder(true)
     end,
 }

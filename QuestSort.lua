@@ -9,9 +9,6 @@ local Print = EspiUtils.Printer("Quest sort", "33ccff")
 local DEFAULTS = { enabled = false, order = "asc" }
 local ORDER_TEXT = { asc = "lowest level at the top", desc = "highest level at the top" }
 local db                -- EspiUtilsDB.questSort
-local scheduled = false
-local sorting = false   -- our own re-adds fire the watch events; ignore them
-local deferred = false  -- wanted a sort during combat
 local passes = 0        -- consecutive sorts that changed the order
 local MAX_PASSES = 3    -- past this, sorting pauses until toggled or the order settles
 local paused = false    -- the game wouldn't keep the order
@@ -75,14 +72,6 @@ local function TrackerLocked()
     return true
 end
 
--- Runs fn with our own watch events ignored; returns pcall's results.
-local function Quietly(fn)
-    sorting = true
-    local ok, err = pcall(fn)
-    sorting = false
-    return ok, err
-end
-
 local function WatchCount()
     if CQ and CQ.GetNumQuestWatches then return CQ.GetNumQuestWatches() end
     return GetNumQuestWatches and GetNumQuestWatches() or 0
@@ -102,7 +91,7 @@ local function KeepEasy()
     if TrackerLocked() then return end
     local removed, kept = 0, 0
     local fallback = false
-    local ok, err = Quietly(function()
+    local ok, err = pcall(function()
         local candidates = {}
         for _, q in ipairs(ReadWatches()) do
             if IsEasy(q) then
@@ -153,7 +142,7 @@ end
 -- the original order back and pauses automatic sorting. Returns whether the sort held.
 local function Apply(list, sorted)
     local before = WatchCount()
-    local ok, err = Quietly(function()
+    local ok, err = pcall(function()
         for _, q in ipairs(list) do Remove(q.key) end
         for _, q in ipairs(sorted) do Add(q.key) end
     end)
@@ -161,7 +150,7 @@ local function Apply(list, sorted)
         Print("couldn't reorder the tracker: " .. tostring(err))
     end
     if WatchCount() < before then
-        Quietly(function()
+        pcall(function()
             for _, q in ipairs(list) do Add(q.key) end
         end)
         if db.enabled then
@@ -175,12 +164,17 @@ local function Apply(list, sorted)
     return ok
 end
 
--- Automatic sort, after quest events while sorting is on.
+local Schedule
+
+-- Automatic sort, after quest events while sorting is on. Our own re-adds fire
+-- QUEST_WATCH_LIST_CHANGED too, but always after Apply returns, and Schedule defers
+-- to a timer anyway, so nothing here can re-enter a sort. The follow-up run sees
+-- the list already in order and stops; MAX_PASSES stops it if the game keeps
+-- undoing the order.
 local function AutoSort()
-    scheduled = false
-    if sorting or not db.enabled then return end
+    if not db.enabled then return end
     if InCombatLockdown() then
-        deferred = true
+        EspiUtils.AfterCombat("questSort", Schedule)
         return
     end
     local list, sorted = Unsorted()
@@ -189,7 +183,7 @@ local function AutoSort()
         return
     end
     if paused then return end
-    -- Our own re-adds fire watch events after this returns; if the order never
+    -- Each pass's own watch events bring us back here; if the order never
     -- settles (the game refuses to keep it), stop instead of looping.
     passes = passes + 1
     if passes > MAX_PASSES then
@@ -202,7 +196,7 @@ end
 
 -- One sort in the chosen direction, even with sorting off. Also clears a pause.
 local function SortOnce()
-    if sorting or TrackerLocked() then return end
+    if TrackerLocked() then return end
     ClearPause()
     local list, sorted = Unsorted()
     if not list then
@@ -212,14 +206,24 @@ local function SortOnce()
     end
 end
 
-local function Schedule()
-    if scheduled or sorting or not db.enabled then return end
-    scheduled = true
-    C_Timer.After(0, AutoSort)
+local RequestAutoSort = EspiUtils.Debounce(AutoSort)
+function Schedule()
+    if not db.enabled then return end
+    RequestAutoSort()
 end
 
--- Clears the pause so the next sort tries again.
+-- Only automatic sorting listens; the Sort button and slash commands don't need events.
+local EVENTS = { "QUEST_ACCEPTED", "QUEST_WATCH_LIST_CHANGED", "PLAYER_ENTERING_WORLD" }
+local events = CreateFrame("Frame")
+events:SetScript("OnEvent", Schedule)
+
+-- Applies the settings: listens for quest events only while sorting is on, and
+-- clears the pause so the next sort tries again.
 local function Resume()
+    for _, event in ipairs(EVENTS) do
+        -- pcall: not every client has every event
+        pcall(db.enabled and events.RegisterEvent or events.UnregisterEvent, events, event)
+    end
     ClearPause()
     Schedule()
 end
@@ -244,14 +248,13 @@ local function Status()
 end
 
 -- A Sort button on the tracker header: left-click sorts once, right-click runs KeepEasy.
--- Returns true once the button exists. The tracker may load after us, and frames are
--- not touched in combat.
-local trackerButton
-local function AttachTrackerButton()
-    if trackerButton then return true end
-    if InCombatLockdown() then return false end
-    local tracker = _G.ObjectiveTrackerFrame or _G.WatchFrame or _G.QuestWatchFrame
-    if not tracker then return false end
+-- Added through EspiUtils.WhenFrame: the tracker may load after us, and frames are not
+-- touched in combat.
+local function GetTracker()
+    return _G.ObjectiveTrackerFrame or _G.WatchFrame or _G.QuestWatchFrame
+end
+
+local function AttachTrackerButton(tracker)
     local parent = tracker.Header or _G.WatchFrameHeader or tracker
     local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     button:SetSize(44, 20)
@@ -267,39 +270,17 @@ local function AttachTrackerButton()
             "Left-click to sort by level (" .. ORDER_TEXT[db.order] .. ").",
             "Right-click to keep green and grey quests, or the five lowest-level tracked quests if none qualify."
     end, "ANCHOR_LEFT")
-    trackerButton = button
-    return true
 end
-
-local attacher = CreateFrame("Frame")
-attacher:SetScript("OnEvent", function(self)
-    if AttachTrackerButton() then self:UnregisterAllEvents() end
-end)
-
-local events = CreateFrame("Frame")
-events:SetScript("OnEvent", function(_, event)
-    if event == "PLAYER_REGEN_ENABLED" then
-        if deferred then
-            deferred = false
-            Schedule()
-        end
-    else
-        Schedule()
-    end
-end)
 
 function EspiUtils.InitializeQuestSort(settings)
     db = EspiUtils.SubTable(settings, "questSort")
-    EspiUtils.ApplyDefaults(db, DEFAULTS)
-    if not ORDER_TEXT[db.order] then db.order = DEFAULTS.order end
-    if not AttachTrackerButton() then
-        attacher:RegisterEvent("ADDON_LOADED")
-        attacher:RegisterEvent("PLAYER_REGEN_ENABLED")
-    end
-    for _, event in ipairs({ "QUEST_ACCEPTED", "QUEST_WATCH_LIST_CHANGED", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED" }) do
-        pcall(events.RegisterEvent, events, event)
-    end
-    Schedule()
+    EspiUtils.ApplyDefaults(db, DEFAULTS, { valid = { order = function(v) return ORDER_TEXT[v] ~= nil end } })
+    -- Retail's tracker is its own addon; classic's is part of FrameXML.
+    EspiUtils.WhenFrame(GetTracker, "Blizzard_ObjectiveTracker", AttachTrackerButton, {
+        combat = true,
+        missing = function() Print("quest tracker not found, no Sort button. Use /espiutils quests sort.") end,
+    })
+    Resume()
 end
 
 EspiUtils.QuestSort = {
@@ -309,7 +290,7 @@ EspiUtils.QuestSort = {
     KeepEasy = KeepEasy,
     SortOnce = SortOnce,
     ResetDefaults = function()
-        EspiUtils.ApplyDefaults(db, DEFAULTS, true)
+        EspiUtils.ApplyDefaults(db, DEFAULTS, { overwrite = true })
         Resume()
     end,
 }
@@ -319,14 +300,8 @@ local ORDER_WORDS = { low = "asc", high = "desc" }
 -- action is already lowercased by the /espiutils dispatcher.
 function EspiUtils.HandleQuestSortCommand(action, value)
     value = value:lower()
-    if action == "" then
-        SetEnabled(not db.enabled)
-    elseif action == "on" then
-        SetEnabled(true)
-    elseif action == "off" then
-        SetEnabled(false)
-    elseif action == "status" then
-        Status()
+    if EspiUtils.HandleToggleCommand(action, function() return db.enabled end, SetEnabled, Status) then
+        return
     elseif action == "order" and value == "" then
         SetOrder(db.order == "desc" and "asc" or "desc")
     elseif action == "order" and ORDER_WORDS[value] then
@@ -335,8 +310,6 @@ function EspiUtils.HandleQuestSortCommand(action, value)
         SortOnce()
     elseif action == "keepeasy" then
         KeepEasy()
-    elseif action == "config" or action == "options" then
-        EspiUtils.OpenOptions("quests")
     else
         Print("/espiutils quests [on | off | status | sort | keepeasy | order [low | high]] (no argument toggles sorting; sort: once, even when off; low/high: which level goes at the top)")
     end

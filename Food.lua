@@ -13,8 +13,6 @@ local wellFedName -- localized; nil until the spell data has loaded
 -- Fallbacks are the raw IDs (Consumable = 0, Food & Drink = 5) for clients without these enums.
 local FOOD_CLASS = Enum.ItemClass and Enum.ItemClass.Consumable or 0
 local FOOD_SUBCLASS = Enum.ItemConsumableSubclass and Enum.ItemConsumableSubclass.Fooddrink or 5
--- Last bag to scan: the reagent bag where it exists, else the last general bag.
-local LAST_BAG = Enum.BagIndex and Enum.BagIndex.ReagentBag or NUM_BAG_FRAMES or 4
 -- Cached bag scan: nil until needed, and cleared when the bags change unless the food
 -- it found (foodBag, foodSlot, foodItem) is still there.
 local hasFood, foodBag, foodSlot, foodItem
@@ -32,11 +30,11 @@ end
 -- true/false, or nil while the item's tooltip hasn't loaded. Without the tooltip API any
 -- food counts. Only called once WellFedName() is known (GetFoodState checks it).
 local function GrantsWellFed(bag, slot)
-    if not (C_TooltipInfo and C_TooltipInfo.GetBagItem) then return true end
     local needle = WellFedName():lower()
-    return EspiUtils.BagTooltipMatches(bag, slot, function(text)
+    local matches, noTooltips = EspiUtils.BagTooltipMatches(bag, slot, function(text)
         return text:lower():find(needle, 1, true) ~= nil
     end)
+    return noTooltips or matches
 end
 
 -- Whether the food in a bag slot can give Well Fed, and whether that answer is certain.
@@ -53,8 +51,8 @@ end
 -- the scan was certain (false when an unloaded tooltip was skipped).
 local function FindFood()
     local certain = true
-    for bag = 0, LAST_BAG do
-        for slot = 1, C_Container.GetContainerNumSlots(bag) do
+    for bag = 0, EspiUtils.LAST_BAG do
+        for slot = 1, EspiUtils.NumSlots(bag) do
             local itemID = C_Container.GetContainerItemID(bag, slot)
             if itemID then
                 local _, _, _, _, _, classID, subClassID = C_Item.GetItemInfoInstant(itemID)
@@ -127,11 +125,9 @@ end
 
 -- Reminder ---------------------------------------------------------------------
 
-local settings -- EspiUtilsDB (the food settings sit at its top level)
+local settings -- EspiUtilsDB.food
 -- Without these APIs Well Fed can never be read, so the reminder stays off. Set at init.
 local supported = false
-local timer
-local auraPending = false
 local events = CreateFrame("Frame")
 local auraTracked = false
 
@@ -147,72 +143,33 @@ local function TrackAuras()
     end
 end
 
--- preview: ignore the hide options (the Preview button and /espiutils food test); returns
--- false when the preview is blocked.
-local function ShowReminder(message, preview)
-    local alert = { key = "food", title = "Well Fed", text = message, icon = "Interface\\Icons\\INV_Misc_Fork&Knife" }
-    if preview then return EspiUtils.Banner.Preview(alert) end
-    EspiUtils.Banner.Push(alert)
-end
-
-local function HideReminder()
-    EspiUtils.Banner.Dismiss("food")
-end
-
-local function CancelTimer()
-    if timer then
-        timer:Cancel()
-        timer = nil
-    end
-end
-
--- While the banner can't show it (combat, hide options), skip the aura and bag scans
--- and the countdown; the banner's visibility listener runs this again once it can.
-local function UpdateReminder()
-    CancelTimer()
-    if not supported then return end
-    TrackAuras() -- follows SetEnabled
-    if not settings.enabled or (settings.hideResting and IsResting()) or not EspiUtils.Banner.CanShow() then
-        HideReminder()
-        return
-    end
-
+-- Evaluates the food state for the shared reminder: text, icon (nil: the default) and delay.
+local function Evaluate()
     local state, remaining = GetFoodState()
     if state == "missing" then
-        ShowReminder("Food buff missing")
-        return
+        return "Food buff missing"
     end
-    if not remaining then
-        HideReminder()
-        return
-    end
+    if not remaining then return end
     -- remaining is always > 0 here, so a lead of 0 never shows the countdown.
-    local delay
     if remaining <= settings.lead then
-        local text
-        text, delay = EspiUtils.FormatCountdown(remaining)
-        ShowReminder("Expires in " .. text)
-    else
-        HideReminder()
-        delay = remaining - settings.lead
+        local text, delay = EspiUtils.FormatCountdown(remaining)
+        return "Expires in " .. text, nil, delay
     end
-    timer = C_Timer.NewTimer(math.max(0.05, delay), UpdateReminder)
+    return nil, nil, remaining - settings.lead
 end
 
 -- Food reminder API, shared by the slash command and the options screen.
 local foodOptions = {
     key = "food", command = "food", label = "Food",
+    title = "Well Fed", icon = "Interface\\Icons\\INV_Misc_Fork&Knife",
     defaults = FOOD_DEFAULTS, maxLead = MAX_LEAD,
     settings = function() return settings end,
-    update = UpdateReminder,
-    preview = function()
-        if not ShowReminder("Preview", true) then return false end
-        CancelTimer()
-        timer = C_Timer.NewTimer(5, UpdateReminder)
-        return true
-    end,
+    ready = function() return supported end,
+    track = TrackAuras,
+    evaluate = Evaluate,
 }
 EspiUtils.Food = EspiUtils.NewBuffReminderAPI(foodOptions)
+local UpdateReminder = EspiUtils.Food.Update
 
 function EspiUtils.HandleFoodCommand(action, value)
     EspiUtils.HandleBuffReminderCommand(foodOptions, action, value)
@@ -220,16 +177,9 @@ end
 
 -- Events -----------------------------------------------------------------------
 
-local function OnAurasSettled()
-    auraPending = false
-    UpdateReminder()
-end
-
 events:SetScript("OnEvent", function(self, event, arg1)
     if event == "ADDON_RESTRICTION_STATE_CHANGED" then
-        -- This event can run just before the new restriction is enforced.
-        HideReminder()
-        C_Timer.After(0, UpdateReminder)
+        EspiUtils.Food.OnRestrictionChanged()
     elseif event == "SPELL_DATA_LOAD_RESULT" then
         -- Only the Well Fed name is needed, and only once.
         if arg1 == WELL_FED then
@@ -240,40 +190,18 @@ events:SetScript("OnEvent", function(self, event, arg1)
         if BagsChanged() and IsPlayerInWorld() then UpdateReminder() end
     elseif event == "UNIT_AURA" then
         -- Aura events arrive in bursts; update once after they settle.
-        if not auraPending then
-            auraPending = true
-            C_Timer.After(0.2, OnAurasSettled)
-        end
+        EspiUtils.Food.RequestUpdate()
     else
-        UpdateReminder()
-    end
-end)
-
--- Rescan only when the banner's answer changed (combat, death, mounting with "Hide while
--- mounted", ...) or on entering the world; the reminder's own events and timer cover the rest.
-local couldShow
-EspiUtils.Banner.OnVisibilityChanged(function(event, canShow)
-    if not supported then return end
-    TrackAuras()
-    if event == "PLAYER_ENTERING_WORLD" or (canShow ~= couldShow and IsPlayerInWorld()) then
-        couldShow = canShow
         UpdateReminder()
     end
 end)
 
 -- store: EspiUtilsDB. SavedVariables can be hand-edited or corrupt: fall back to defaults.
 function EspiUtils.InitializeFood(store)
-    settings = store
-    -- hideResting now defaults to on; carry existing characters over once.
-    if not settings.hideRestingMigrated then
-        settings.hideRestingMigrated = true
-        settings.hideResting = true
-    end
-    EspiUtils.ApplyDefaults(settings, FOOD_DEFAULTS)
-    if not EspiUtils.IsWholeInRange(settings.lead, 0, MAX_LEAD) then
-        settings.lead = FOOD_DEFAULTS.lead
-    end
-    settings.x, settings.y = nil, nil -- the food tile position from before the shared banner
+    settings = EspiUtils.SubTable(store, "food")
+    EspiUtils.ApplyDefaults(settings, FOOD_DEFAULTS, { valid = {
+        lead = function(v) return EspiUtils.IsWholeInRange(v, 0, MAX_LEAD) end,
+    } })
 
     supported = C_Spell and C_Spell.GetSpellName and C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName and true or false
     if not supported then return end

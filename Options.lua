@@ -19,13 +19,9 @@ local function RefreshPanel(panel)
     panel.FitHeight()
 end
 
--- Returns the frame to build on: the page's scroll child (content.outer is the page
--- the Settings window shows). Scrolling lets tall pages fit the smaller classic options window.
--- Every key but "main" is a subpage under the main page.
-local function NewPage(key, title)
-    local page = CreateFrame("Frame")
-    page.name = title
-    page.refreshers = {}
+-- Fills page with a scroll child and returns it to build on (panel.outer is the page the
+-- Settings window shows). Scrolling lets tall pages fit the smaller classic options window.
+local function NewContent(page, title)
     local scroll = CreateFrame("ScrollFrame", nil, page, "UIPanelScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", 0, -4)
     scroll:SetPoint("BOTTOMRIGHT", -28, 4)
@@ -44,15 +40,40 @@ local function NewPage(key, title)
     heading:SetPoint("TOPLEFT", 16, -16)
     heading:SetText(title)
     panel.y = -52
+    return panel
+end
+
+-- Builds the page's controls with build(panel), once; then fills them.
+local function ShowPage(page)
+    if not page.built then
+        page.built = true -- set first: a build error must not add a second set of controls
+        page.build(NewContent(page, page.name))
+    end
+    RefreshPanel(page)
+end
+
+-- Registers an empty page; its controls are built when it is first shown, since most
+-- sessions never open Settings. Every key but "main" is a subpage under the main page.
+local function NewPage(key, title, build)
+    local page = CreateFrame("Frame")
+    page.name = title
+    page.refreshers = {}
+    page.build = build
     -- The Settings window can show a page without firing OnShow the first time,
     -- so also use its own refresh hook.
-    page:SetScript("OnShow", RefreshPanel)
-    page.OnRefresh = RefreshPanel
+    page:SetScript("OnShow", ShowPage)
+    page.OnRefresh = ShowPage
+    -- The Settings window can reset a page that was never shown: build it, then run the
+    -- reset AddDefaults set (pages without one have nothing to reset).
+    page.OnDefault = function()
+        ShowPage(page)
+        if page.reset then page.reset() end
+    end
     pages[key] = page
     if key ~= "main" then
         ordered[#ordered + 1] = page
     end
-    return panel
+    return page
 end
 
 -- A text box at x, y on parent that drops focus on Escape.
@@ -86,7 +107,15 @@ local function Tooltip(widget, text)
     if text then EspiUtils.SetTooltip(widget, text) end
 end
 
-local function AddCheck(panel, label, tip, get, set)
+-- Greys out a check (and its label) whose setting only matters when another is on.
+local function SetCheckEnabled(check, on)
+    check:SetEnabled(on)
+    check.label:SetFontObject(on and "GameFontHighlight" or "GameFontDisable")
+end
+
+-- opts.enabledIf: the check is greyed out while it returns false. The setter of the
+-- setting it depends on must call RefreshPanel so this updates.
+local function AddCheck(panel, label, tip, get, set, opts)
     local check = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
     check:SetPoint("TOPLEFT", 12, panel.y)
     local text = check:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
@@ -97,7 +126,11 @@ local function AddCheck(panel, label, tip, get, set)
     check:SetHitRectInsets(0, -(text:GetStringWidth() + 8), 0, 0)
     check:SetScript("OnClick", function(self) set(self:GetChecked() and true or false) end)
     Tooltip(check, tip)
-    panel.refreshers[#panel.refreshers + 1] = function() check:SetChecked(get()) end
+    local enabledIf = opts and opts.enabledIf
+    panel.refreshers[#panel.refreshers + 1] = function()
+        check:SetChecked(get())
+        if enabledIf then SetCheckEnabled(check, enabledIf() and true or false) end
+    end
     panel.y = panel.y - 28
     return check
 end
@@ -107,23 +140,17 @@ local function AddSettingCheck(panel, label, tip, api, key, set)
     return AddCheck(panel, label, tip, function() return api.GetSettings()[key] end, set)
 end
 
--- One check per spec { key, label, tip } for a boolean in settings(); set(key, on) stores it.
--- Returns the checks by key.
+-- One check per spec { key, label, tip, opts } for a boolean in settings(); set(key, on)
+-- stores it. opts is passed to AddCheck. Returns the checks by key.
 local function AddChecks(panel, settings, set, specs)
     local checks = {}
     for _, spec in ipairs(specs) do
         local key = spec[1]
         checks[key] = AddCheck(panel, spec[2], spec[3],
             function() return settings()[key] end,
-            function(on) set(key, on) end)
+            function(on) set(key, on) end, spec[4])
     end
     return checks
-end
-
--- Greys out a check (and its label) whose setting only matters when another is on.
-local function SetCheckEnabled(check, on)
-    check:SetEnabled(on)
-    check.label:SetFontObject(on and "GameFontHighlight" or "GameFontDisable")
 end
 
 -- A whole-number box from min to max. set returns false for a value out of range,
@@ -183,14 +210,13 @@ local function AddButtons(panel, specs)
 end
 
 -- Adds a "Reset to defaults" button and wires the Settings window's own Defaults
--- button (panel.OnDefault) to the same reset.
+-- button (the page's OnDefault, see NewPage) to the same reset.
 local function AddDefaults(panel, reset)
     local function run()
         reset()
         RefreshPanel(panel)
     end
-    -- The Settings window calls OnDefault on the page it shows, not on scroll content.
-    panel.outer.OnDefault = run
+    panel.outer.reset = run
     AddButtons(panel, { { label = "Reset to defaults", width = 140, onClick = run } })
 end
 
@@ -218,9 +244,8 @@ end
 
 -- Pages ----------------------------------------------------------------------
 
--- Built after the subpages, so its page list comes from their titles.
-local function BuildMain()
-    local panel = NewPage("main", "Espi Utils")
+-- Registered after the subpages, so its page list comes from their titles.
+local function BuildMain(panel)
     AddNote(panel, "Small quality-of-life tools. Pick a page on the left. Everything is also available from chat: /espiutils with no arguments lists the commands.")
     local names = {}
     for _, page in ipairs(ordered) do names[#names + 1] = "- " .. page.name end
@@ -254,7 +279,6 @@ local function BuildMain()
     AddHeader(panel, "Support the addon")
     AddNote(panel, "Optional. Bitcoin (BTC) donation address:")
     AddCopyBox(panel, BTC_ADDRESS, 380)
-    return panel.outer
 end
 
 -- The banner's position is set on the main page.
@@ -275,14 +299,12 @@ local function AddBuffControls(panel, api, enableLabel)
     AddReminderActions(panel, api)
 end
 
-local function BuildFood()
-    local panel = NewPage("food", "Food Reminder")
+local function BuildFood(panel)
     AddNote(panel, "Shows a reminder when the Well Fed buff is missing or about to run out.")
     AddBuffControls(panel, EspiUtils.Food, "Enable food reminder")
 end
 
-local function BuildRebuff()
-    local panel = NewPage("rebuff", "Class Rebuff")
+local function BuildRebuff(panel)
     AddNote(panel, "Reminds you to recast your class buffs (Fortitude, Arcane Intellect, Mark of the Wild, Battle Shout, armors) when they are missing or about to run out. Paladins are warned when a blessing they cast is running low.")
     local rebuff = EspiUtils.Rebuff
     if not rebuff.HasBuffs() then
@@ -292,24 +314,23 @@ local function BuildRebuff()
     AddBuffControls(panel, rebuff, "Enable rebuff reminder")
 end
 
-local function BuildTimed()
-    local panel = NewPage("timed", "Timed Reminders")
+local function BuildTimed(panel)
     AddNote(panel, "Periodic reminders that appear for a few seconds. They wait until you are alive and out of combat.")
-    for _, definition in ipairs(EspiUtils.GetTimedReminders()) do
+    for _, definition in ipairs(EspiUtils.Timed.List()) do
         local command = definition.command
         AddHeader(panel, definition.title)
         AddCheck(panel, "Enabled", nil,
-            function() local s = EspiUtils.GetTimedReminder(command) return s and s.enabled end,
-            function(on) EspiUtils.SetTimedReminderEnabled(command, on) end)
+            function() local s = EspiUtils.Timed.Get(command) return s and s.enabled end,
+            function(on) EspiUtils.Timed.SetEnabled(command, on) end)
         AddNumber(panel, "Interval (minutes)",
-            1, EspiUtils.TimedReminderMaxMinutes,
-            function() local s = EspiUtils.GetTimedReminder(command) return s and s.minutes end,
-            function(v) return EspiUtils.SetTimedReminderMinutes(command, v) end)
+            1, EspiUtils.Timed.MAX_MINUTES,
+            function() local s = EspiUtils.Timed.Get(command) return s and s.minutes end,
+            function(v) return EspiUtils.Timed.SetMinutes(command, v) end)
         AddButtons(panel, {
-            PreviewButton(function() return EspiUtils.TestTimedReminder(command) end),
+            PreviewButton(function() return EspiUtils.Timed.Test(command) end),
         })
     end
-    AddDefaults(panel, EspiUtils.ResetTimedReminders)
+    AddDefaults(panel, EspiUtils.Timed.Reset)
 end
 
 local function AddBagOrder(panel, bags)
@@ -476,8 +497,7 @@ local function AddBagOrder(panel, bags)
     Refresh()
 end
 
-local function BuildBags()
-    local panel = NewPage("bags", "Bag Rules")
+local function BuildBags(panel)
     if not EspiUtils.ready.bags then return ModuleOff(panel, "bags") end
     AddNote(panel, "Drag groups to set their order. Top starts at the first slot and Bottom ends at the last. Shift-click Clean Up for Blizzard's sort.")
     local bags = EspiUtils.Bags
@@ -494,8 +514,7 @@ local function BuildBags()
     AddBagOrder(panel, bags)
 end
 
-local function BuildKeep()
-    local panel = NewPage("keep", "Keep Bags Open")
+local function BuildKeep(panel)
     AddNote(panel, "Reopens bags when the game closes them. Bags you close yourself stay closed.")
     if not EspiUtils.ready.keep then return ModuleOff(panel, "keep") end
     local keep = EspiUtils.Keep
@@ -513,8 +532,7 @@ local function BuildKeep()
     AddDefaults(panel, keep.ResetDefaults)
 end
 
-local function BuildQuests()
-    local panel = NewPage("quests", "Quest Tracker")
+local function BuildQuests(panel)
     AddNote(panel, "Sorts the quest tracker by quest level, lowest at the top unless you tick \"Highest level at the top\". Off leaves the tracker in the game's order.")
     local qs = EspiUtils.QuestSort
     AddSettingCheck(panel, "Sort tracked quests by level", nil, qs, "enabled", qs.SetEnabled)
@@ -530,8 +548,7 @@ local function BuildQuests()
     AddDefaults(panel, qs.ResetDefaults)
 end
 
-local function BuildMaterials()
-    local panel = NewPage("materials", "Raw Materials")
+local function BuildMaterials(panel)
     AddNote(panel, "Adds a panel beside the professions window that breaks the selected recipe down to raw materials for the number in the Create box. Recipes are learned as you open each profession.")
     local mats = EspiUtils.Materials
     AddSettingCheck(panel, "Enable raw materials", nil, mats, "enabled", mats.SetEnabled)
@@ -545,25 +562,20 @@ local function BuildMaterials()
     AddDefaults(panel, mats.ResetDefaults)
 end
 
-local function BuildBewsh()
-    local panel = NewPage("bewsh", "Boosh (Level Up)")
+local function BuildBewsh(panel)
     local bewsh = EspiUtils.Bewsh
     AddNote(panel, "Shows \"You booshed!\" when you level up. Hover over it for the story.")
     AddNote(panel, "|cffffd100Why boosh?|r " .. bewsh.Story)
-    local checks = AddChecks(panel, bewsh.GetSettings, function(key, on)
+    -- Chat posts only happen with the alert enabled.
+    local whenEnabled = { enabledIf = function() return bewsh.GetSettings().enabled end }
+    AddChecks(panel, bewsh.GetSettings, function(key, on)
         bewsh.Set(key, on)
         if key == "enabled" then RefreshPanel(panel) end
     end, {
         { "enabled", "Enable Boosh on level up", "Turns on the alert and any chat posts you select below." },
-        { "guild", "On level up: post \"boosh\" to guild", "Sends \"boosh (<level>)\" to guild chat instead of you typing ding." },
-        { "party", "On level up: post \"boosh\" to group chat", "Sends \"boosh (<level>)\" to your party or raid, or to instance chat if you only have a matchmaking group. If chat is locked, it is sent after combat." },
+        { "guild", "On level up: post \"boosh\" to guild", "Sends \"boosh (<level>)\" to guild chat instead of you typing ding.", whenEnabled },
+        { "party", "On level up: post \"boosh\" to group chat", "Sends \"boosh (<level>)\" to your party or raid, or to instance chat if you only have a matchmaking group. If chat is locked, it is sent after combat.", whenEnabled },
     })
-    -- Chat posts only happen with the alert enabled.
-    panel.refreshers[#panel.refreshers + 1] = function()
-        local on = bewsh.GetSettings().enabled
-        SetCheckEnabled(checks.guild, on)
-        SetCheckEnabled(checks.party, on)
-    end
     AddReminderActions(panel, bewsh)
     AddHeader(panel, "Tell the story now")
     local storyButtons = {}
@@ -582,8 +594,7 @@ local function BuildBewsh()
     AddButtons(panel, storyButtons)
 end
 
-local function BuildMouseover()
-    local panel = NewPage("mouseover", "Mouseover Macros")
+local function BuildMouseover(panel)
     AddNote(panel, "Keeps a mouseover cast macro (named \"MO <spell>\") for each spell in this class's list. The list is shared by your characters of the same class; macros are per character. Changes made in combat apply when it ends.")
     if not EspiUtils.ready.mouseover then return ModuleOff(panel, "mouseover") end
     local mo = EspiUtils.Mouseover
@@ -794,23 +805,24 @@ local function Register(main)
 end
 
 function EspiUtils.InitializeOptions()
-    BuildFood()
-    BuildRebuff()
-    BuildTimed()
-    BuildBags()
-    BuildKeep()
-    BuildQuests()
-    BuildMaterials()
-    BuildMouseover()
-    BuildBewsh()
-    Register(BuildMain())
-    -- Fill every control now so a page never starts blank.
-    EspiUtils.RefreshOptions()
+    NewPage("food", "Food Reminder", BuildFood)
+    NewPage("rebuff", "Class Rebuff", BuildRebuff)
+    NewPage("timed", "Timed Reminders", BuildTimed)
+    NewPage("bags", "Bag Rules", BuildBags)
+    NewPage("keep", "Keep Bags Open", BuildKeep)
+    NewPage("quests", "Quest Tracker", BuildQuests)
+    NewPage("materials", "Raw Materials", BuildMaterials)
+    NewPage("mouseover", "Mouseover Macros", BuildMouseover)
+    NewPage("bewsh", "Boosh (Level Up)", BuildBewsh)
+    Register(NewPage("main", "Espi Utils", BuildMain))
 end
 
--- Re-reads every page's controls after settings changed from outside the page.
+-- Re-reads every built page's controls after settings changed from outside the page.
+-- Unbuilt pages fill themselves when first shown.
 function EspiUtils.RefreshOptions()
-    for _, panel in pairs(pages) do RefreshPanel(panel) end
+    for _, page in pairs(pages) do
+        if page.built then RefreshPanel(page) end
+    end
 end
 
 -- key: "main", "food", "rebuff", "timed", "bags", "keep", "quests", "mouseover" or "bewsh"

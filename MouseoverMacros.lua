@@ -14,7 +14,6 @@ local MAX_ACCOUNT_MACROS = MACRO_CONSTS.MAX_ACCOUNT_MACROS or 120
 local MAX_CHARACTER_MACROS = MACRO_CONSTS.MAX_CHARACTER_MACROS or 18
 
 local spells -- this class's list, set by InitMouseover
-local pending = false
 
 local say = EspiUtils.Printer("Mouseover", "33ccff")
 
@@ -83,14 +82,10 @@ local function prune(numChar)
     return removed
 end
 
--- verbose: also report when nothing needed to change (the sync command and button).
-local function sync(verbose)
-    if InCombatLockdown() then
-        pending = true
-        return false
-    end
-    pending = false
-
+-- Creates, updates and removes the macros. Never prints. Returns { made, updated, removed,
+-- notes = { text, ... } } where notes lists what was skipped.
+local function apply()
+    local notes = {}
     local made, updated = 0, 0
     local _, numChar = GetNumMacros()
     local removed = prune(numChar)
@@ -99,10 +94,10 @@ local function sync(verbose)
         local name, body = macroName(e.name), macroBody(e.name, e.kind)
         local idx = macroIndex(name)
         if not idx then
-            say("account macro already named " .. name .. ", skipped: " .. e.name)
+            notes[#notes + 1] = "account macro already named " .. name .. ", skipped: " .. e.name
         elseif idx == 0 then
             if numChar >= MAX_CHARACTER_MACROS then
-                say("character macro slots full, skipped: " .. e.name)
+                notes[#notes + 1] = "character macro slots full, skipped: " .. e.name
             else
                 CreateMacro(name, "INV_Misc_QuestionMark", body, true)
                 numChar = numChar + 1
@@ -114,8 +109,20 @@ local function sync(verbose)
         end
     end
 
-    if made + updated + removed > 0 then
-        say(("macros synced: %d created, %d updated, %d removed"):format(made, updated, removed))
+    return { made = made, updated = updated, removed = removed, notes = notes }
+end
+
+-- Syncs now, or once combat ends. verbose: also report when nothing needed to change (the sync
+-- command and button). Returns false when it has to wait for combat.
+local function sync(verbose)
+    if InCombatLockdown() then
+        EspiUtils.AfterCombat("mouseover", sync)
+        return false
+    end
+    local result = apply()
+    for _, note in ipairs(result.notes) do say(note) end
+    if result.made + result.updated + result.removed > 0 then
+        say(("macros synced: %d created, %d updated, %d removed"):format(result.made, result.updated, result.removed))
     elseif verbose then
         say("macros up to date")
     end
@@ -344,8 +351,6 @@ f:SetScript("OnEvent", function(_, event)
         sync() -- macros can't be read or written before login
     elseif event == "SPELLS_CHANGED" or event == "PLAYER_SPECIALIZATION_CHANGED" then
         book = nil
-    elseif pending then
-        sync()
     end
 end)
 
@@ -358,7 +363,6 @@ function EspiUtils.InitMouseover(settings)
         end
     end
     f:RegisterEvent("PLAYER_LOGIN")
-    f:RegisterEvent("PLAYER_REGEN_ENABLED")
     f:RegisterEvent("SPELLS_CHANGED")
     f:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
 end

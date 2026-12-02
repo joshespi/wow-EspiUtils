@@ -1,5 +1,17 @@
 ﻿# Changelog
 
+## 1.14.0
+
+- Timed reminders (posture, water, stand up) that come due while alerts are blocked now wait in the banner and show one after another when it clears, instead of being re-scheduled 2 minutes apart. The next interval counts from when the reminder actually showed.
+- `/espiutils <module> options` opens that module's settings page for every module (it used to work only for quests and keep), and so do the standalone commands (`/bagrules options`, `/kbo options`, `/momacro options`).
+- Saved data now carries a schema version, and one-time upgrades run once at load. Food's settings move to their own table (`EspiUtilsDB.food`); going back to an older version resets them to the defaults.
+- Settings pages are built the first time you open them, not at every login and /reload.
+- Rebuff reminders in a raid read only the members whose tracked buffs changed, instead of every member on every aura change; the countdown reuses what was read.
+- Bag sort keeps each slot's details between passes and re-reads only the slots it moved or that changed.
+- Keep Bags Open reopens your bags as soon as the panel or hidden UI that blocked them closes, instead of polling every 2 seconds for as long as it stays up.
+- The quest tracker's Sort button says so in chat when it can't find the tracker, instead of silently not appearing. Quest sort listens for quest events only while automatic sorting is on.
+- Internal: shared `WhenFrame` for attaching to Blizzard frames (tracker Sort button, Clean Up hook); banner countdowns update the text in place; Rebuff caches spell icons; settings checkboxes take `enabledIf`; quest sort drops a re-entry guard that never fired. Shared `Debounce`, `AfterCombat` and `ApplyDefaults` validators; Food and Rebuff share one reminder skeleton; the banner redraws only what changed; slash commands come from one table that also generates the help; module APIs return results and the slash commands print them.
+
 ## 1.13.1
 
 - Raw Materials panel sits clear of the profession tabs, its column headers line up with the numbers, and it no longer drops reagent slots the client types differently. `/espiutils mats debug` lists the selected recipe's reagent slots.

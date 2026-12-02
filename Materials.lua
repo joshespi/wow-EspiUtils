@@ -420,7 +420,7 @@ end
 
 function EspiUtils.InitializeMaterials(settings)
     db = EspiUtils.SubTable(settings, "materials")
-    EspiUtils.ApplyDefaults(db, DEFAULTS, false, true)
+    EspiUtils.ApplyDefaults(db, DEFAULTS, { typed = true })
     recipes = EspiUtils.SubTable(db, "recipes")
     if not supported then return end
     if not AttachPanel() then
@@ -439,7 +439,7 @@ EspiUtils.Materials = {
         ScheduleRefresh()
     end,
     ResetDefaults = function()
-        EspiUtils.ApplyDefaults(db, DEFAULTS, true)
+        EspiUtils.ApplyDefaults(db, DEFAULTS, { overwrite = true })
         SetEnabled(db.enabled)
         SetPanelShown(db.showPanel)
     end,

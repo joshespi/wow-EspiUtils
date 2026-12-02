@@ -8,7 +8,6 @@ local DEFAULTS = { enabled = true, reagent = true }
 local db                   -- EspiUtilsDB.keep, set by InitKeepBagsOpen
 local pendingUser = false   -- a bag toggle ran; record result next frame
 local batch                 -- bag hides seen since last Process
-local scheduled = false
 local retrying = false
 local reconciling = false
 local bagFrames = {}
@@ -26,7 +25,7 @@ local function KeyringID()
     end
 end
 
-local MAX_BAG = NUM_TOTAL_BAG_FRAMES or NUM_BAG_FRAMES
+local MAX_BAG = EspiUtils.LAST_BAG
 
 local REAGENT_ID = Enum.BagIndex and Enum.BagIndex.ReagentBag -- nil on clients without a reagent bag
 
@@ -57,12 +56,8 @@ local function Allowed()
     return not ContainerFrame_AllowedToOpenBags or ContainerFrame_AllowedToOpenBags()
 end
 
-local GetNumSlots = ContainerFrame_GetContainerNumSlots
-    or (C_Container and C_Container.GetContainerNumSlots)
-    or GetContainerNumSlots
-
 local function HasSlots(id)
-    return (GetNumSlots(id) or 0) > 0
+    return EspiUtils.NumSlots(id) > 0
 end
 
 -- Walks TrackedIDs so the tracked-bag rule and open order live in one place.
@@ -85,13 +80,27 @@ local function RetryFire()
     Reconcile()
 end
 
--- Poll quickly at first, then back off while a panel keeps bags blocked.
+-- Fallback only, for panels that close without HideUIPanel. The hooks in
+-- HookAll (OnUnblockSignal) are what normally reopen bags once allowed, so
+-- the poll stops after MAX_RETRIES instead of running as long as a panel is up.
+local MAX_RETRIES = 10
 local retryCount = 0
 local function Retry()
-    if retrying then return end
+    if retrying or retryCount >= MAX_RETRIES then return end
     retrying = true
     retryCount = retryCount + 1
-    C_Timer.After(retryCount <= 10 and 0.5 or 2, RetryFire)
+    C_Timer.After(0.5, RetryFire)
+end
+
+-- Wanted bags are closed because the game isn't allowing bags right now.
+local waitingForAllowed = false
+local RequestReconcile = EspiUtils.Debounce(function() Reconcile() end)
+
+-- Something that can unblock bags just happened (a panel hid, windows closed,
+-- the UI came back). Next frame, so the panel layout has settled and an
+-- Escape batch in progress finishes first. A flag check when nothing waits.
+local function OnUnblockSignal()
+    if waitingForAllowed and db.enabled then RequestReconcile() end
 end
 
 local function OpenList(list)
@@ -113,9 +122,11 @@ function Reconcile()
     local list = Missing()
     -- Center panels, hidden UI, cinematics: wait until bags are allowed again.
     if list and not Allowed() then
+        waitingForAllowed = true
         Retry()
         return
     end
+    waitingForAllowed = false
     retryCount = 0
     if not list then return end
     lastOpened, lastOpenedAt = table.concat(list, ","), GetTime()
@@ -141,7 +152,6 @@ local function SaveState()
 end
 
 local function Process()
-    scheduled = false
     if pendingUser then
         pendingUser = false
         SaveState()
@@ -150,11 +160,7 @@ local function Process()
     Reconcile()
 end
 
-local function Schedule()
-    if scheduled then return end
-    scheduled = true
-    C_Timer.After(0, Process)
-end
+local Schedule = EspiUtils.Debounce(Process)
 
 -- Deferred: OpenBackpack calls ToggleBackpack internally, so the outermost
 -- hook (last to run) decides whether this was you or the game.
@@ -256,6 +262,15 @@ local function HookAll()
     if ToggleGameMenu then
         hooksecurefunc("ToggleGameMenu", WhenEnabled(OnGameMenuToggle))
     end
+
+    -- "Bags allowed again" has no event; these are the usual ways it happens.
+    -- OnUnblockSignal checks its own flags, so no WhenEnabled wrapper.
+    for _, name in ipairs({ "HideUIPanel", "CloseWindows" }) do
+        if _G[name] then hooksecurefunc(name, OnUnblockSignal) end
+    end
+    if UIParent then
+        UIParent:HookScript("OnShow", OnUnblockSignal)
+    end
 end
 
 local Print = EspiUtils.Printer("Keep bags open", "33ff99")
@@ -319,8 +334,8 @@ local function PrintStatus()
     end
 end
 
--- quiet: no chat output (ResetDefaults).
-local function SetEnabled(on, quiet)
+-- Never prints. Returns "nobags" when turned on with no bags open and none saved.
+local function SetEnabled(on)
     db.enabled = on and true or false
     -- Whatever is open when you turn it on is what it keeps open. If nothing
     -- is (Escape closed them on the way to Settings), keep the saved set.
@@ -330,13 +345,20 @@ local function SetEnabled(on, quiet)
         if open and #open > 0 then
             db.want = open
         elseif #db.want == 0 then
-            if not quiet then Print("on. No bags are open; open the ones you want kept.") end
-            return
+            return "nobags"
         end
         -- Reopen the saved set now (or once bags are allowed), not on the next bag update.
         Reconcile()
     end
-    if not quiet then PrintStatus() end
+end
+
+-- SetEnabled for the slash command: says what happened.
+local function SetEnabledAndSay(on)
+    if SetEnabled(on) == "nobags" then
+        Print("on. No bags are open; open the ones you want kept.")
+    else
+        PrintStatus()
+    end
 end
 
 local function SetReagent(on)
@@ -361,7 +383,7 @@ EspiUtils.Keep = {
     -- bag updates the kept set.
     ResetDefaults = function()
         SetReagent(DEFAULTS.reagent)
-        SetEnabled(DEFAULTS.enabled, true)
+        SetEnabled(DEFAULTS.enabled)
     end,
     ClearBlocked = function()
         wipe(db.blocked)
@@ -398,20 +420,12 @@ end
 
 function EspiUtils.HandleKeepBagsCommand(msg)
     msg = strtrim(msg or ""):lower()
-    if msg == "" then
-        SetEnabled(not db.enabled)
-    elseif msg == "on" then
-        SetEnabled(true)
-    elseif msg == "off" then
-        SetEnabled(false)
-    elseif msg == "status" then
-        PrintStatus()
+    if EspiUtils.HandleToggleCommand(msg, function() return db.enabled end, SetEnabledAndSay, PrintStatus) then
+        return
     elseif msg == "blocked" then
         PrintBlocked()
     elseif msg == "blocked clear" then
         EspiUtils.Keep.ClearBlocked()
-    elseif msg == "config" or msg == "options" then
-        EspiUtils.OpenOptions("keep")
     else
         Print("/espiutils keep [on | off | status | blocked | blocked clear]")
         Print("no argument toggles; on keeps the bags open right now")

@@ -123,7 +123,7 @@ end)
 -- account: EspiUtilsAccountDB; settings live in account.bewsh. Anything that is not a boolean falls back to its default.
 function EspiUtils.InitializeBewsh(account)
     settings = EspiUtils.SubTable(account, "bewsh")
-    EspiUtils.ApplyDefaults(settings, DEFAULTS, false, true)
+    EspiUtils.ApplyDefaults(settings, DEFAULTS, { typed = true })
     events:RegisterEvent("PLAYER_LEVEL_UP")
 end
 
@@ -144,7 +144,7 @@ EspiUtils.Bewsh = {
         return Show(UnitLevel("player"), true)
     end,
     ResetDefaults = function()
-        EspiUtils.ApplyDefaults(settings, DEFAULTS, true)
+        EspiUtils.ApplyDefaults(settings, DEFAULTS, { overwrite = true })
         ClearPendingChat()
         Dismiss()
     end,
