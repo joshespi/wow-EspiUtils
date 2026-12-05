@@ -1,6 +1,8 @@
 -- Sorts the tracked quests by quest level (lowest at the top by default, or
 -- highest at the top) by re-adding the quest watches in that order; the stock
--- tracker lists quests in watch order.
+-- tracker lists quests in watch order. A manual sort first fills the tracker with
+-- every quest in the log except dungeon and raid quests; KeepEasy tracks only the
+-- green and grey quests in the log, dungeon and raid quests included.
 
 local _, EspiUtils = ...
 
@@ -16,27 +18,58 @@ local FALLBACK_KEEP = 5 -- KeepEasy with nothing green or grey keeps this many l
 
 local CQ = C_QuestLog
 
--- Quest watches as { key, level, title }. key is the quest ID (or log index on
+local MODERN = CQ and CQ.GetNumQuestWatches and CQ.GetQuestIDForQuestWatchIndex
+    and CQ.GetLogIndexForQuestID and CQ.GetInfo and CQ.GetNumQuestLogEntries
+
+-- Quests as { key, level, title, questID }. key is the quest ID (or log index on
 -- clients without quest IDs in the watch API); it is what Add/RemoveQuestWatch take.
+local function ReadQuest(index)
+    if MODERN then
+        local info = CQ.GetInfo(index)
+        if info and not info.isHeader and not info.isHidden and not info.isTask and not info.isBounty and info.questID then
+            return { key = info.questID, questID = info.questID, level = info.level or 0, title = info.title or "" }
+        end
+    else
+        local title, level, _, isHeader, _, _, _, questID = GetQuestLogTitle(index)
+        if title and not isHeader then
+            return { key = index, questID = questID, level = level or 0, title = title }
+        end
+    end
+end
+
+-- The tracked quests, in watch order.
 local function ReadWatches()
     local list = {}
-    if CQ and CQ.GetNumQuestWatches and CQ.GetQuestIDForQuestWatchIndex and CQ.GetLogIndexForQuestID and CQ.GetInfo then
+    if MODERN then
         for i = 1, CQ.GetNumQuestWatches() do
             local id = CQ.GetQuestIDForQuestWatchIndex(i)
             local index = id and CQ.GetLogIndexForQuestID(id)
-            local info = index and CQ.GetInfo(index)
-            if info then
-                list[#list + 1] = { key = id, isQuestID = true, level = info.level or 0, title = info.title or "" }
-            end
+            local q = index and ReadQuest(index)
+            if q then list[#list + 1] = q end
         end
     elseif GetNumQuestWatches and GetQuestIndexForWatch and GetQuestLogTitle then
         for i = 1, GetNumQuestWatches() do
-            local index = GetQuestIndexForWatch(i)
-            local title, level = GetQuestLogTitle(index)
-            if title then
-                list[#list + 1] = { key = index, level = level or 0, title = title }
-            end
+            list[#list + 1] = ReadQuest(GetQuestIndexForWatch(i))
         end
+    end
+    return list
+end
+
+-- Every quest in the log, tracked or not. Classic can't see quests under collapsed
+-- headers, so tracked quests the log loop missed are added from watches.
+local function ReadLog(watches)
+    local list, seen = {}, {}
+    local count = MODERN and CQ.GetNumQuestLogEntries()
+        or (GetNumQuestLogEntries and GetQuestLogTitle and GetNumQuestLogEntries()) or 0
+    for i = 1, count do
+        local q = ReadQuest(i)
+        if q then
+            list[#list + 1] = q
+            seen[q.key] = true
+        end
+    end
+    for _, q in ipairs(watches) do
+        if not seen[q.key] then list[#list + 1] = q end
     end
     return list
 end
@@ -53,8 +86,8 @@ end
 
 -- the level the quest's colour comes from: the scaled difficulty level where the client has it
 local function EffectiveLevel(q)
-    if q.isQuestID and CQ.GetQuestDifficultyLevel then
-        return CQ.GetQuestDifficultyLevel(q.key) or q.level
+    if MODERN and CQ.GetQuestDifficultyLevel then
+        return CQ.GetQuestDifficultyLevel(q.questID) or q.level
     end
     return q.level
 end
@@ -63,6 +96,32 @@ end
 local function IsEasy(q)
     local level = EffectiveLevel(q)
     return level > 0 and level - UnitLevel("player") <= -3
+end
+
+local GROUP_TAGS = {} -- quest tag IDs for dungeon (normal and heroic) and raid quests
+do
+    local tags = Enum and Enum.QuestTag or {}
+    for _, id in ipairs({ tags.Dungeon or 81, tags.Heroic or 85, tags.Raid or 62, tags.Raid10 or 88, tags.Raid25 or 89 }) do
+        GROUP_TAGS[id] = true
+    end
+end
+
+local function IsDungeonQuest(q)
+    if not q.questID then return false end
+    local tagID
+    if CQ and CQ.GetQuestTagInfo then
+        local info = CQ.GetQuestTagInfo(q.questID)
+        tagID = info and info.tagID
+    elseif GetQuestTagInfo then
+        tagID = GetQuestTagInfo(q.questID)
+    end
+    return GROUP_TAGS[tagID] == true
+end
+
+-- How many quests the tracker takes, where the client says.
+local function WatchCap()
+    local consts = Constants and Constants.QuestWatchConsts
+    return consts and consts.MAX_QUEST_WATCHES or _G.MAX_WATCHABLE_QUESTS
 end
 
 -- Prints and returns true while the tracker can't be changed.
@@ -87,44 +146,27 @@ local function ComesBefore(a, b, order)
     return tostring(a.key) < tostring(b.key)
 end
 
-local function KeepEasy()
-    if TrackerLocked() then return end
-    local removed, kept = 0, 0
-    local fallback = false
-    local ok, err = pcall(function()
-        local candidates = {}
-        for _, q in ipairs(ReadWatches()) do
-            if IsEasy(q) then
-                kept = kept + 1
-            else
-                candidates[#candidates + 1] = q
-            end
-        end
-        fallback = kept == 0 and #candidates > 0
-        local keep = 0 -- candidates kept, from the front of the list
-        if fallback then
-            -- rank by the same level IsEasy judged; these records are this call's own copies
-            for _, q in ipairs(candidates) do q.level = EffectiveLevel(q) end
-            table.sort(candidates, function(a, b) return ComesBefore(a, b, "asc") end)
-            keep = math.min(FALLBACK_KEEP, #candidates)
-            kept = keep
-        end
-        for i = keep + 1, #candidates do Remove(candidates[i].key) end
-        removed = #candidates - keep
-    end)
-    if not ok then
-        Print("couldn't update the tracker: " .. tostring(err))
-        return
-    end
-    if fallback then
-        Print(("no green or grey quests tracked. Kept the %d lowest-level quest(s)."):format(kept))
-    else
-        Print(("untracked %d quest(s), kept %d green or grey."):format(removed, kept))
-    end
-end
-
 local function ClearPause()
     passes, paused = 0, false
+end
+
+-- Whether two quest lists hold the same quests in the same order.
+local function SameOrder(a, b)
+    if #a ~= #b then return false end
+    for i, q in ipairs(a) do
+        if q.key ~= b[i].key then return false end
+    end
+    return true
+end
+
+-- Sorts quests in place in the chosen direction, first trimmed to at most limit;
+-- the trim drops the highest levels whichever way they're shown.
+local function Arrange(quests, limit)
+    if limit and limit < #quests then
+        table.sort(quests, function(a, b) return ComesBefore(a, b, "asc") end)
+        for i = #quests, limit + 1, -1 do quests[i] = nil end
+    end
+    table.sort(quests, function(a, b) return ComesBefore(a, b, db.order) end)
 end
 
 -- The watches and their sorted copy, or nil when they are already in order.
@@ -132,36 +174,40 @@ local function Unsorted()
     local list = ReadWatches()
     if #list < 2 then return end
     local sorted = { unpack(list) }
-    table.sort(sorted, function(a, b) return ComesBefore(a, b, db.order) end)
-    for i, q in ipairs(list) do
-        if q ~= sorted[i] then return list, sorted end
-    end
+    Arrange(sorted)
+    if not SameOrder(list, sorted) then return list, sorted end
 end
 
--- Re-adds the watches in sorted order. If the game drops any (e.g. a watch cap), puts
--- the original order back and pauses automatic sorting. Returns whether the sort held.
-local function Apply(list, sorted)
-    local before = WatchCount()
-    local ok, err = pcall(function()
-        for _, q in ipairs(list) do Remove(q.key) end
-        for _, q in ipairs(sorted) do Add(q.key) end
+-- Watches outside list (hidden, task or bounty quests), which we never touch but
+-- which take tracker slots.
+local function OtherWatchCount(list)
+    return WatchCount() - #list
+end
+
+-- Untracks the quests in from, then tracks the quests in to, in that order. Returns
+-- how many of to the game took, and the error if a call failed partway.
+local function Swap(from, to, others)
+    local _, err = pcall(function()
+        for _, q in ipairs(from) do Remove(q.key) end
+        for _, q in ipairs(to) do Add(q.key) end
     end)
-    if not ok then
+    return WatchCount() - others, err
+end
+
+-- Reorders the watches in list as sorted. If the game drops any (e.g. a watch cap),
+-- puts the original watches back and pauses automatic sorting. Only AutoSort calls
+-- this, so sorting is on whenever it runs.
+local function Apply(list, sorted)
+    local others = OtherWatchCount(list)
+    local taken, err = Swap(list, sorted, others)
+    if err then
         Print("couldn't reorder the tracker: " .. tostring(err))
     end
-    if WatchCount() < before then
-        pcall(function()
-            for _, q in ipairs(list) do Add(q.key) end
-        end)
-        if db.enabled then
-            paused = true
-            Print("the game wouldn't keep the sorted order; sorting paused until you toggle it.")
-        else
-            Print("the game wouldn't keep the sorted order; the old order is back.")
-        end
-        return false
+    if taken < #sorted then
+        Swap(sorted, list, others)
+        paused = true
+        Print("the game wouldn't keep the sorted order; sorting paused until you toggle it.")
     end
-    return ok
 end
 
 local Schedule
@@ -194,15 +240,81 @@ local function AutoSort()
     Apply(list, sorted)
 end
 
--- One sort in the chosen direction, even with sorting off. Also clears a pause.
+-- The tracked quests, every quest in the log, and the log quests keep(q) accepts.
+-- Prints and returns nil when the quest log can't be read.
+local function ReadAll(keep)
+    local ok, watches, log, kept = pcall(function()
+        local watches = ReadWatches()
+        local log, kept = ReadLog(watches), {}
+        for _, q in ipairs(log) do
+            if keep(q) then kept[#kept + 1] = q end
+        end
+        return watches, log, kept
+    end)
+    if ok then return watches, log, kept end
+    Print("couldn't read the quest log: " .. tostring(watches))
+end
+
+-- Tracks exactly wanted, arranged, in place of watches. Keeps at most limit, and no
+-- more than the tracker has room for; past either the highest levels are dropped.
+-- Prints done (%d: how many) after a change. Quests the game won't track are left
+-- out rather than undoing the rest.
+local function TrackOnly(watches, wanted, done, limit)
+    local others = OtherWatchCount(watches)
+    local cap = WatchCap()
+    if cap then
+        cap = math.max(cap - others, 0)
+        if cap == 0 then
+            Print("no room in the tracker: other tracked quests fill it.")
+            return
+        end
+        limit = math.min(limit or cap, cap)
+    end
+    Arrange(wanted, limit)
+    if SameOrder(watches, wanted) then
+        Print("already tracking those quests.")
+        return
+    end
+    local taken, err = Swap(watches, wanted, others)
+    if err then
+        Print("couldn't update the tracker: " .. tostring(err))
+    elseif taken < #wanted then
+        Print(done:format(taken) .. (" The game wouldn't track the other %d."):format(#wanted - taken))
+    else
+        Print(done:format(taken))
+    end
+end
+
+-- Tracks every quest in the log except dungeon and raid quests, sorted in the
+-- chosen direction, even with sorting off. Also clears a pause.
 local function SortOnce()
     if TrackerLocked() then return end
     ClearPause()
-    local list, sorted = Unsorted()
-    if not list then
-        Print("already in order.")
-    elseif Apply(list, sorted) then
-        Print("sorted, " .. ORDER_TEXT[db.order] .. ".")
+    local watches, _, wanted = ReadAll(function(q) return not IsDungeonQuest(q) end)
+    if not watches then return end
+    if #wanted == 0 then
+        Print("no quests to track outside dungeons and raids.")
+        return
+    end
+    TrackOnly(watches, wanted,
+        "tracking %d quest(s), " .. ORDER_TEXT[db.order] .. ". Dungeon and raid quests left out.")
+end
+
+-- Tracks only the green and grey quests in the log, dungeon and raid quests included.
+-- With none, tracks the five lowest-level quests in the log.
+local function KeepEasy()
+    if TrackerLocked() then return end
+    local watches, log, easy = ReadAll(IsEasy)
+    if not watches then return end
+    if #easy > 0 then
+        TrackOnly(watches, easy, "tracking %d green or grey quest(s).")
+    elseif #log > 0 then
+        -- rank by the same level IsEasy judged; these records are this call's own copies
+        for _, q in ipairs(log) do q.level = EffectiveLevel(q) end
+        TrackOnly(watches, log, "no green or grey quests in your log. Tracking the %d lowest-level quest(s).",
+            FALLBACK_KEEP)
+    else
+        Print("no quests in your log.")
     end
 end
 
@@ -267,8 +379,8 @@ local function AttachTrackerButton(tracker)
     end)
     EspiUtils.SetTooltip(button, function()
         return "Quest tracker",
-            "Left-click to sort by level (" .. ORDER_TEXT[db.order] .. ").",
-            "Right-click to keep green and grey quests, or the five lowest-level tracked quests if none qualify."
+            "Left-click to track every quest in your log except dungeon and raid quests, sorted by level (" .. ORDER_TEXT[db.order] .. ").",
+            "Right-click to track only green and grey quests, dungeon quests included, or the five lowest-level quests if none qualify."
     end, "ANCHOR_LEFT")
 end
 
@@ -311,6 +423,6 @@ function EspiUtils.HandleQuestSortCommand(action, value)
     elseif action == "keepeasy" then
         KeepEasy()
     else
-        Print("/espiutils quests [on | off | status | sort | keepeasy | order [low | high]] (no argument toggles sorting; sort: once, even when off; low/high: which level goes at the top)")
+        Print("/espiutils quests [on | off | status | sort | keepeasy | order [low | high]] (no argument toggles sorting; sort: track every quest except dungeon and raid quests, sorted once even when off; keepeasy: track only green and grey quests; low/high: which level goes at the top)")
     end
 end

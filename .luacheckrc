@@ -8,7 +8,7 @@ read_globals = {
     "C_QuestLog", "C_Spell", "C_SpellBook", "C_Timer", "C_TooltipInfo", "C_TradeSkillUI", "C_UnitAuras", "Constants", "Enum", "EventUtil", "Settings",
     "bit",
     -- functions
-    "AddQuestWatch", "RemoveQuestWatch", "GetNumQuestWatches", "GetQuestIndexForWatch", "GetQuestLogTitle", "ClearCursor", "CopyTable", "CreateFrame", "CreateMacro", "DeleteMacro", "EditMacro",
+    "AddQuestWatch", "RemoveQuestWatch", "GetNumQuestWatches", "GetQuestIndexForWatch", "GetQuestLogTitle", "GetNumQuestLogEntries", "GetQuestTagInfo", "ClearCursor", "CopyTable", "CreateFrame", "CreateMacro", "DeleteMacro", "EditMacro",
     "GetAddOnInfo", "GetBuildInfo", "GetContainerNumSlots", "GetCursorInfo", "GetCursorPosition", "GetItemFamily", "GetMacroBody",
     "GetMacroIndexByName", "GetMacroInfo", "GetNumMacros", "GetServerTime", "GetTime", "GetUIPanel",
     "HideUIPanel", "InCombatLockdown", "InterfaceOptionsFrame_OpenToCategory",
