@@ -1,5 +1,9 @@
 ﻿# Changelog
 
+## 1.14.1
+
+- Splitting a stack in bags that Keep Bags Open reopened no longer brings up the game's "disable this addon?" popup. The block is still saved for `/espiutils keep blocked`, but stays quiet. Any other block still shows the popup.
+
 ## 1.14.0
 
 - Timed reminders (posture, water, stand up) that come due while alerts are blocked now wait in the banner and show one after another when it clears, instead of being re-scheduled 2 minutes apart. The next interval counts from when the reminder actually showed.

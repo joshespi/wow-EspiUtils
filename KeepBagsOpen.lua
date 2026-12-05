@@ -281,6 +281,31 @@ local function Ago(seconds)
     return seconds and ("%.1fs ago"):format(seconds) or "never"
 end
 
+-- Bags reopened from addon code are tainted, so the stack-split popup opened
+-- from one is too, and the keys it passes on to RunBinding get blocked. That
+-- is harmless, but the game's "disable this addon?" popup isn't. Only this
+-- known case is hidden; any other block keeps its popup.
+-- Both the event and the popup it shows have this name.
+local FORBIDDEN = "ADDON_ACTION_FORBIDDEN"
+local hidePopup = false -- cleared if another addon's popup replaces ours
+
+local function IsKnownStackSplitBlock(event, func)
+    return event == FORBIDDEN and func == "RunBinding()" and db.enabled and lastOpenedAt ~= nil
+        and StackSplitFrame and StackSplitFrame:IsShown()
+end
+
+-- Hiding a Blizzard popup from addon code runs its OnHide tainted, which can
+-- taint the shared popup state and get a later secure popup blocked; pcall
+-- does not prevent that. pcall only means a changed popup API leaves the popup
+-- up instead of raising an error. Does nothing if the popup isn't showing.
+local function HidePopup()
+    if not hidePopup then return end
+    hidePopup = false
+    pcall(StaticPopup_Hide, FORBIDDEN)
+end
+-- Next frame, so it works whichever of UIParent or us handles the event first.
+local RequestHidePopup = EspiUtils.Debounce(HidePopup)
+
 -- The game names the blocked function in these events but not in its popup.
 -- Keep the last few in saved variables so a report can say what happened.
 local function OnBlocked(event, func)
@@ -306,7 +331,11 @@ local function OnBlocked(event, func)
     }
     table.insert(db.blocked, 1, entry)
     for i = #db.blocked, MAX_BLOCKED + 1, -1 do db.blocked[i] = nil end
-    if not reported[func] then
+    -- The known case is still saved above, but stays quiet: no popup, no chat.
+    if IsKnownStackSplitBlock(event, func) then
+        hidePopup = true
+        RequestHidePopup()
+    elseif not reported[func] then
         reported[func] = true
         Print(("the game blocked %s (%s). Last reopened bags: %s, %s. Saved for /espiutils keep blocked.")
             :format(func, event, entry.lastOpened, Ago(entry.lastOpenedAgo)))
@@ -395,8 +424,14 @@ EspiUtils.Keep = {
 -- needs to nil-check it.
 local events = CreateFrame("Frame")
 events:SetScript("OnEvent", function(_, event, arg1, arg2)
-    if event == "ADDON_ACTION_FORBIDDEN" or event == "ADDON_ACTION_BLOCKED" then
-        if arg1 == ADDON then OnBlocked(event, arg2) end
+    if event == FORBIDDEN or event == "ADDON_ACTION_BLOCKED" then
+        if arg1 == ADDON then
+            OnBlocked(event, arg2)
+        elseif event == FORBIDDEN then
+            -- The popup is shared; the one up now is the other addon's. Only
+            -- matters while a hide is pending (one frame); otherwise a no-op.
+            hidePopup = false
+        end
     else
         -- After a loading screen, after combat, and whenever bag sizes change:
         -- sizes read 0 right after login, and a swapped-out bag reads 0 until
@@ -414,7 +449,7 @@ function EspiUtils.InitKeepBagsOpen(settings)
     events:RegisterEvent("LOADING_SCREEN_DISABLED")
     events:RegisterEvent("BAG_UPDATE_DELAYED")
     events:RegisterEvent("PLAYER_REGEN_ENABLED")
-    events:RegisterEvent("ADDON_ACTION_FORBIDDEN")
+    events:RegisterEvent(FORBIDDEN)
     events:RegisterEvent("ADDON_ACTION_BLOCKED")
 end
 
