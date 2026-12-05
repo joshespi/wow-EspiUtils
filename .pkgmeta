@@ -10,3 +10,5 @@ ignore:
   - .gitattributes
   - .luacheckrc
   - screenshots
+  - spec
+  - docs

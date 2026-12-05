@@ -12,7 +12,7 @@
 - `.github/workflows/lint.yml`: add a test job next to luacheck
 
 **Proposed approach:**
-- Use busted (`spec/materials_spec.lua`), run in CI via `lunarmodules/busted` Docker image or `leafo/gh-actions-lua` + luarocks.
+- Use busted (`spec/materials_spec.lua`). Harness already exists: see `spec/questsort_spec.lua` for the stub/`loadfile` pattern; CI `test` job in `lint.yml` runs all of `spec/`. Locally: `docker run --rm -v "$PWD:/data" -w /data ghcr.io/lunarmodules/busted:v2.2.0 spec`.
 - Stub the WoW globals Materials.lua touches at load and in `Compute`: `C_TradeSkillUI` (`GetRecipeSchematic`, `GetRecipeInfo`, `GetAllRecipeIDs`), `C_Item` (counts, names, icons), `C_Timer.After`, `CreateFrame` (enough for load), and the `EspiUtils` addon table / saved vars.
 - The functions are file-local. Expose a test seam: e.g. `EspiUtils.Materials._test = { Compute = Compute, recipes = recipes }` behind a flag, or have `Compute` reachable through the module API already used by `/espiutils mats`.
 - Feed a fake recipe table (top recipe -> intermediate -> raw) and fake owned counts.

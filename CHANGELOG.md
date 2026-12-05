@@ -1,5 +1,10 @@
 ﻿# Changelog
 
+## 1.15.0
+
+- Quest tracker Sort (left-click, Sort now, `/espiutils quests sort`) now fills the tracker with every quest in your log, sorted in your chosen direction, and leaves out dungeon and raid quests. Automatic sorting still only reorders what you track.
+- Right-click Sort (`/espiutils quests keepeasy`, now "Only green quests" in the options) tracks every green and grey quest in your log, dungeon quests included, not only the ones already tracked. With none, it tracks the five lowest-level quests in your log.
+
 ## 1.14.2
 
 - Raw Materials: intermediates you already have (bolts, powder) now show as their own rows when they're used from your bags, instead of disappearing from the list.
