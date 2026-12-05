@@ -555,7 +555,7 @@ local function BuildMaterials(panel)
     AddChecks(panel, mats.GetSettings, mats.Set, {
         { "showPanel", "Show the panel", "Also toggled by the Mats button on the professions window." },
         { "countBank", "Count bank and reagent bank", "Unticked, only your bags count as owned." },
-        { "useIntermediates", "Use intermediates I already have", "Owned intermediates (bolts, powder) reduce the raw totals." },
+        { "useIntermediates", "Use intermediates I already have", "Owned intermediates (bolts, powder) reduce the raw totals and show as their own rows." },
         { "expandOthers", "Expand other professions' recipes", "Break down reagents crafted by another profession once you've opened it." },
     })
     AddNote(panel, "/espiutils mats [count] prints the breakdown to chat.")

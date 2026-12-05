@@ -108,14 +108,20 @@ local function Lookup(id, ctx)
     return entry
 end
 
+-- Adds `need` of id to the material rows (raw mats, plus intermediates used from the bags).
+local function AddRaw(id, need, ctx)
+    if need <= 0 then return end
+    if not ctx.rawNeed[id] then
+        ctx.rawNeed[id] = 0
+        ctx.raw[#ctx.raw + 1] = id
+    end
+    ctx.rawNeed[id] = ctx.rawNeed[id] + need
+end
+
 local function Expand(id, need, ctx, path, depth)
     local entry = depth <= MAX_DEPTH and not path[id] and Lookup(id, ctx)
     if not entry then
-        if not ctx.rawNeed[id] then
-            ctx.rawNeed[id] = 0
-            ctx.raw[#ctx.raw + 1] = id
-        end
-        ctx.rawNeed[id] = ctx.rawNeed[id] + need
+        AddRaw(id, need, ctx)
         return
     end
     if db.useIntermediates then
@@ -123,6 +129,8 @@ local function Expand(id, need, ctx, path, depth)
         local take = math.min(ctx.pool[id], need)
         ctx.pool[id] = ctx.pool[id] - take
         need = need - take
+        -- Intermediates used from the bags still get a row, or they vanish from the list.
+        AddRaw(id, take, ctx)
     end
     if need <= 0 then return end
     local crafts = math.ceil(need / entry.yield)

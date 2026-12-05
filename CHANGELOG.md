@@ -1,5 +1,9 @@
 ﻿# Changelog
 
+## 1.14.2
+
+- Raw Materials: intermediates you already have (bolts, powder) now show as their own rows when they're used from your bags, instead of disappearing from the list.
+
 ## 1.14.1
 
 - Splitting a stack in bags that Keep Bags Open reopened no longer brings up the game's "disable this addon?" popup. The block is still saved for `/espiutils keep blocked`, but stays quiet. Any other block still shows the popup.
