@@ -9,13 +9,17 @@ local GLOBALS = {
     "C_QuestLog", "Constants", "Enum", "UnitLevel", "InCombatLockdown", "CreateFrame",
     "GetQuestLogTitle", "GetNumQuestLogEntries", "GetNumQuestWatches", "GetQuestIndexForWatch",
     "AddQuestWatch", "RemoveQuestWatch", "GetQuestTagInfo", "MAX_WATCHABLE_QUESTS", "unpack",
+    "ExpandQuestHeader", "CollapseQuestHeader",
 }
 
--- quest: { id, level, title, tag, diff, isHeader, isHidden, isTask, isBounty }
--- opts: classic, log (quests), watches (quest IDs), visible (classic: entries the
--- log loop sees; the rest sit under collapsed headers), cap, refuseAfter (adds
--- refused once this many watches exist), refuseOnce (quest ID whose next add is
--- refused), playerLevel, combat, noEnum
+-- quest: { id, level, title, tag, diff, isHeader, collapsed, isHidden, isTask, isBounty }
+-- opts: classic, log (quests and headers; on classic the log loop doesn't see the
+-- quests under a collapsed header, and indexes count only the entries it sees),
+-- watches (quest IDs), cap, refuseAfter (adds refused once this many watches
+-- exist), refuseOnce (quest ID whose next add is refused), byID (the game keeps the watches in quest-ID order rather than add
+-- order), playerLevel, combat, noEnum, noTags (classic: no tag API),
+-- partialCQ (classic: a C_QuestLog with only some quest-ID functions, as some
+-- Classic clients have; calls to it are counted in w.cqCalls)
 local function Setup(opts)
     local saved = {}
     for _, name in ipairs(GLOBALS) do saved[name] = _G[name] end
@@ -37,6 +41,7 @@ local function Setup(opts)
         if opts.refuseOnce == id then opts.refuseOnce = nil return end
         if opts.refuseAfter and #w.watches >= opts.refuseAfter then return end
         w.watches[#w.watches + 1] = id
+        if opts.byID then table.sort(w.watches) end
     end
     local function RemoveID(id)
         w.removes = w.removes + 1
@@ -66,22 +71,56 @@ local function Setup(opts)
     local function TagOf(id) local q = byID[id] return q and q.tag end
 
     if opts.classic then
+        -- the entries the Classic log loop sees, in log index order
+        local function Visible()
+            local list, hidden = {}, false
+            for _, q in ipairs(log) do
+                if q.isHeader then
+                    hidden = q.collapsed
+                    list[#list + 1] = q
+                elseif not hidden then
+                    list[#list + 1] = q
+                end
+            end
+            return list
+        end
+        local function IndexOf(id)
+            for i, q in ipairs(Visible()) do if q.id == id then return i end end
+        end
+        local function At(index) return assert(Visible()[index], "no log entry " .. tostring(index)) end
+        w.expands = 0
         _G.C_QuestLog = nil
+        w.cqCalls = 0
+        if opts.partialCQ then
+            local function Count() w.cqCalls = w.cqCalls + 1 end
+            _G.C_QuestLog = { AddQuestWatch = Count, RemoveQuestWatch = Count,
+                GetNumQuestWatches = function() Count() return #w.watches end }
+        end
         _G.MAX_WATCHABLE_QUESTS = opts.cap
-        _G.GetNumQuestLogEntries = function() return opts.visible or #log end
+        _G.GetNumQuestLogEntries = function() return #Visible() end
         _G.GetQuestLogTitle = function(i)
-            local q = log[i]
+            local q = Visible()[i]
             if not q then return end
-            return q.title, q.level, nil, q.isHeader, nil, nil, nil, q.id
+            return q.title, q.level, nil, q.isHeader, q.isHeader and q.collapsed or nil, nil, nil, q.id
         end
         _G.GetNumQuestWatches = function() return #w.watches end
-        _G.GetQuestIndexForWatch = function(i) return indexOf[w.watches[i]] end
-        _G.AddQuestWatch = function(index) AddID(log[index].id) end
-        _G.RemoveQuestWatch = function(index) RemoveID(log[index].id) end
-        _G.GetQuestTagInfo = function(id) return TagOf(id) end
+        _G.GetQuestIndexForWatch = function(i) return IndexOf(w.watches[i]) end
+        _G.AddQuestWatch = function(index) AddID(At(index).id) end
+        _G.RemoveQuestWatch = function(index) RemoveID(At(index).id) end
+        _G.ExpandQuestHeader = function(index)
+            w.expands = w.expands + 1
+            if index == 0 then
+                for _, q in ipairs(log) do if q.isHeader then q.collapsed = nil end end
+            else
+                At(index).collapsed = nil
+            end
+        end
+        _G.CollapseQuestHeader = function(index) At(index).collapsed = true end
+        _G.GetQuestTagInfo = not opts.noTags and function(id) return TagOf(id) end or nil
     else
         _G.GetQuestLogTitle, _G.GetNumQuestLogEntries, _G.GetQuestIndexForWatch = nil, nil, nil
         _G.GetNumQuestWatches, _G.AddQuestWatch, _G.RemoveQuestWatch, _G.GetQuestTagInfo = nil, nil, nil, nil
+        _G.ExpandQuestHeader, _G.CollapseQuestHeader = nil, nil
         if opts.cap then _G.Constants = { QuestWatchConsts = { MAX_QUEST_WATCHES = opts.cap } } end
         _G.C_QuestLog = {
             GetNumQuestLogEntries = function() return #log end,
@@ -128,6 +167,11 @@ local function Setup(opts)
     function w.last() return w.messages[#w.messages] end
     function w.reset() w.adds, w.removes, w.messages = 0, 0, {} end
     return w
+end
+
+-- a quest log header; collapsed hides the quests under it on classic
+local function H(title, collapsed)
+    return { title = title, isHeader = true, collapsed = collapsed }
 end
 
 local function Q(id, level, extra)
@@ -293,6 +337,17 @@ for _, flavor in ipairs({ "modern", "classic" }) do
                 assert.equal(0, w.adds + w.removes)
             end)
 
+            it("puts the order back and pauses when the game keeps the quests in another order", function()
+                Make({ log = { Q(1, 30), Q(3, 20) }, watches = { 1, 3 }, byID = true })
+                w.db.enabled = true
+                w.onEvent()
+                assert.same({ 1, 3 }, w.watches)
+                assert.matches("wouldn't keep the sorted order; sorting paused", w.last())
+                w.reset()
+                w.onEvent()
+                assert.equal(0, w.adds + w.removes)
+            end)
+
             it("pauses after MAX_PASSES when the order never settles", function()
                 Make({ log = { Q(1, 30), Q(3, 20) }, watches = { 1, 3 }, enabled = true })
                 -- setup's Resume already ran pass 1; two more reach MAX_PASSES
@@ -321,6 +376,25 @@ describe("QuestSort (modern only)", function()
             Q(3, 12, { isBounty = true }), Q(4, 13) } })
         w.qs.SortOnce()
         assert.same({ 4 }, w.watches)
+    end)
+
+    it("SortOnce sorts by difficulty level", function()
+        w = Setup({ log = { Q(1, 10, { diff = 20 }), Q(2, 15, { diff = 12 }), Q(3, 18) } })
+        w.qs.SortOnce()
+        assert.same({ 2, 3, 1 }, w.watches)
+    end)
+
+    it("SortOnce over the cap drops the highest difficulty levels", function()
+        w = Setup({ log = { Q(1, 10, { diff = 20 }), Q(2, 15, { diff = 12 }), Q(3, 18) }, cap = 2 })
+        w.qs.SortOnce()
+        assert.same({ 2, 3 }, w.watches)
+    end)
+
+    it("AutoSort sorts by difficulty level", function()
+        w = Setup({ log = { Q(1, 10, { diff = 20 }), Q(2, 15, { diff = 12 }) }, watches = { 1, 2 },
+            enabled = true })
+        w.onEvent()
+        assert.same({ 2, 1 }, w.watches)
     end)
 
     it("KeepEasy fallback ranks by difficulty level", function()
@@ -393,13 +467,72 @@ describe("QuestSort (classic only)", function()
     local w
     after_each(function() if w then w.restore() w = nil end end)
 
-    it("keeps a tracked quest under a collapsed header", function()
-        -- entries 3-4 sit under a collapsed header: the log loop sees only 1-2
-        w = Setup({ classic = true, visible = 2,
-            log = { { title = "Zone", isHeader = true }, Q(1, 20), { title = "Other", isHeader = true }, Q(2, 10) },
+    it("SortOnce tracks quests under collapsed headers and collapses them again", function()
+        local zone, other, far = H("Zone", true), H("Other"), H("Far", true)
+        w = Setup({ classic = true, log = { zone, Q(1, 20), other, Q(2, 10), far, Q(3, 15) } })
+        w.qs.SortOnce()
+        assert.same({ 2, 3, 1 }, w.watches)
+        assert.equal(1, w.expands)
+        assert.is_true(zone.collapsed)
+        assert.is_nil(other.collapsed)
+        assert.is_true(far.collapsed)
+    end)
+
+    it("SortOnce replaces a tracked quest under a collapsed header", function()
+        local zone = H("Zone", true)
+        w = Setup({ classic = true, log = { H("Other"), Q(1, 20), zone, Q(2, 10, { tag = 81 }), Q(3, 15) },
             watches = { 2 } })
         w.qs.SortOnce()
+        assert.same({ 3, 1 }, w.watches)
+        assert.is_true(zone.collapsed)
+    end)
+
+    it("KeepEasy tracks a green quest under a collapsed header", function()
+        local zone = H("Zone", true)
+        w = Setup({ classic = true, log = { H("Other"), Q(1, 30), zone, Q(2, 10) }, watches = { 1 },
+            playerLevel = 30 })
+        w.qs.KeepEasy()
+        assert.same({ 2 }, w.watches)
+        assert.is_true(zone.collapsed)
+    end)
+
+    it("leaves the log alone with no collapsed headers", function()
+        w = Setup({ classic = true, log = { H("Zone"), Q(1, 20), Q(2, 10) } })
+        w.qs.SortOnce()
         assert.same({ 2, 1 }, w.watches)
+        assert.equal(0, w.expands)
+    end)
+
+    it("AutoSort doesn't expand headers", function()
+        w = Setup({ classic = true, log = { H("Zone"), Q(1, 20), Q(2, 10), H("Far", true), Q(3, 5) },
+            watches = { 1, 2 }, enabled = true })
+        w.onEvent()
+        assert.same({ 2, 1 }, w.watches)
+        assert.equal(0, w.expands)
+    end)
+
+    it("keys stay log indexes with a partial C_QuestLog", function()
+        w = Setup({ classic = true, partialCQ = true, log = { Q(1, 20), Q(2, 10) }, watches = { 1 } })
+        w.qs.SortOnce()
+        assert.same({ 2, 1 }, w.watches)
+        assert.equal(0, w.cqCalls)
+    end)
+
+    it("SortOnce says when quest tags are unknown", function()
+        w = Setup({ classic = true, noTags = true, log = { Q(1, 20, { tag = 81 }), Q(2, 10) } })
+        w.qs.SortOnce()
+        assert.same({ 2, 1 }, w.watches)
+        assert.matches("doesn't say which quests are dungeon or raid", w.messages[1])
+        assert.matches("tracking 2 quest", w.last())
+        assert.is_nil(w.last():find("left out", 1, true))
+    end)
+
+    it("SortOnce says dungeon and raid quests were left out when tags are known", function()
+        w = Setup({ classic = true, log = { Q(1, 20, { tag = 81 }), Q(2, 10) } })
+        w.qs.SortOnce()
+        assert.same({ 2 }, w.watches)
+        assert.equal(1, #w.messages)
+        assert.matches("Dungeon and raid quests left out%.", w.last())
     end)
 
     it("KeepEasy fallback ranks by plain level", function()
