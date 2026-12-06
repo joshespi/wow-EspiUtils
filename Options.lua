@@ -7,6 +7,7 @@ local _, EspiUtils = ...
 local PAGE_WIDTH = 560
 local DISCORD_URL = "https://discord.gg/6QXzmaSjW"
 local GITHUB_ISSUES_URL = "https://github.com/joshespi/EspiUtils/issues"
+local VENMO_URL = "https://venmo.com/u/Josh-Espinoza-18"
 local BTC_ADDRESS = "bc1q3742790fs0xe93nlcj3e4ta5m0fenykkt5euqq"
 local pages = {}   -- key -> panel
 local ordered = {}
@@ -271,13 +272,22 @@ local function BuildMain(panel)
               EspiUtils.RefreshOptions()
           end },
     })
+    AddHeader(panel, "Minimap button")
+    local minimap = EspiUtils.MinimapButton
+    AddCheck(panel, "Show minimap button", "Click it to open these settings. Drag it to move it around the minimap.",
+        function() return not minimap.GetSettings().hide end, minimap.SetShown)
+    AddButtons(panel, {
+        { label = "Reset position", width = 120, onClick = minimap.ResetPosition },
+    })
     AddHeader(panel, "Feature requests and bug reports")
     AddNote(panel, "Join the Discord (click the box, Ctrl+C to copy, paste into your browser):")
     AddCopyBox(panel, DISCORD_URL, 300)
     AddNote(panel, "Or report bugs on GitHub:")
     AddCopyBox(panel, GITHUB_ISSUES_URL, 380)
     AddHeader(panel, "Support the addon")
-    AddNote(panel, "Optional. Bitcoin (BTC) donation address:")
+    AddNote(panel, "Optional. Venmo (click the box, Ctrl+C to copy, paste into your browser):")
+    AddCopyBox(panel, VENMO_URL, 300)
+    AddNote(panel, "Or a Bitcoin (BTC) donation address:")
     AddCopyBox(panel, BTC_ADDRESS, 380)
 end
 

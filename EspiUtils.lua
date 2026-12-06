@@ -136,6 +136,22 @@ local function HandleMove(action)
     end
 end
 
+local function HandleMinimap(action)
+    local button = EspiUtils.MinimapButton
+    if action == "reset" then
+        button.ResetPosition()
+        Print("Minimap button moved back to its default position.")
+        return
+    end
+    if action == "show" or action == "hide" then
+        button.SetShown(action == "show")
+    elseif action ~= "" then
+        Print("Use /espiutils minimap [show | hide | reset].")
+        return
+    end
+    Print("Minimap button: " .. (button.GetSettings().hide and "hidden" or "shown") .. ".")
+end
+
 local timedWords = {}
 for _, definition in ipairs(EspiUtils.Timed.List()) do
     timedWords[#timedWords + 1] = definition.command
@@ -157,6 +173,8 @@ local COMMANDS = {
         run = function(action, value, _, word) EspiUtils.HandleTimedReminderCommand(word, action, value) end },
     { names = { "move" }, usage = "move [reset] - move and resize the alert banner (shared by all characters)",
         run = HandleMove },
+    { names = { "minimap" }, usage = "minimap [show | hide | reset] - the minimap button",
+        run = HandleMinimap },
     { names = { "bags", "bag" }, options = "bags", run = Legacy("bags"),
         usage = "bags [sort | stop | preview | on | off | log | debug | probe | help] - help lists the group toggles" },
     { names = { "quests", "quest" }, options = "quests",
@@ -228,8 +246,14 @@ function EspiUtils_OnCompartmentClick()
     EspiUtils.OpenOptions()
 end
 
+-- The tooltip of every button that opens the settings (the compartment entry, the minimap
+-- button). ... are extra ShowTooltip lines.
+function EspiUtils.ShowSettingsTooltip(owner, ...)
+    EspiUtils.ShowTooltip(owner, "ANCHOR_LEFT", "Espi Utils", { "Click to open the settings.", 0.7, 0.7, 0.7 }, ...)
+end
+
 function EspiUtils_OnCompartmentEnter(_, button)
-    EspiUtils.ShowTooltip(button, "ANCHOR_LEFT", "Espi Utils", { "Click to open the settings.", 0.7, 0.7, 0.7 })
+    EspiUtils.ShowSettingsTooltip(button)
 end
 
 function EspiUtils_OnCompartmentLeave()
@@ -310,5 +334,6 @@ events:SetScript("OnEvent", function(self, _, name)
     Start("Materials", EspiUtils.InitializeMaterials, settings)
     InitModule("mouseover", EspiUtils.InitMouseover, account)
     Start("Boosh", EspiUtils.InitializeBewsh, account)
+    Start("The minimap button", EspiUtils.InitMinimapButton, account)
     Start("The settings window", EspiUtils.InitializeOptions)
 end)

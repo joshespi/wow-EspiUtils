@@ -1,6 +1,6 @@
 # Espi Utils
 
-Small quality-of-life tools for World of Warcraft (retail 12.x and WoW Forever). Open the settings with `/espiutils options` (Esc > Options > AddOns > Espi Utils), or use the commands below. `/espiutils` with no arguments lists them.
+Small quality-of-life tools for World of Warcraft (retail 12.x and WoW Forever). Open the settings with `/espiutils options` (Esc > Options > AddOns > Espi Utils), the minimap button, or use the commands below. `/espiutils` with no arguments lists them.
 
 This addon replaces the standalone EspiBagRules, KeepBagsOpen and MouseoverMacros addons. A module stays off while its old addon is enabled. To bring your old settings over, log in once with both the old addons and Espi Utils enabled, then disable the old addons and `/reload`: the settings are copied on that load. (WoW only loads an addon's saved settings while that addon is enabled, so disabling the old ones first leaves nothing to copy.)
 
@@ -32,6 +32,10 @@ On the main settings page: play a sound when a reminder appears, hide reminders 
 
 All alerts (Boosh, posture, water, stand up, Well Fed, rebuff) appear in one banner and queue in order. `/espiutils move` shows the banner: drag it to move it, scroll over it to resize it, and right-click it (or run `/espiutils move` again) to lock. The position and size are saved account-wide, so every character uses the same layout. `/espiutils move reset` puts it back.
 
+### Minimap button
+
+Click the minimap button to open the settings, on retail and WoW Forever (retail also has the addon compartment). Drag it around the edge of the minimap to move it. Hide it or reset its position on the main settings page, or with `/espiutils minimap [show | hide | reset]`; with no option it says whether the button is shown. Saved account-wide.
+
 ### Bag Rules
 
 Bag Rules lets you drag item groups within and between **Top** and **Bottom**. Top starts in the first slot of your general bags and Bottom ends in the last slot. Both follow the list order, with empty slots between them. The order is shared across characters.
@@ -56,7 +60,7 @@ Bags only close when you close them. When the game closes your bags (vendor, mai
 
 Sorts the quest tracker by quest level (off by default; where quests scale, the scaled level that sets their colour), with the lowest level at the top or, with "Highest level at the top", the highest. Tick it on the Quest Tracker page or use `/espiutils quests [on | off | status | sort | order [low | high]]` (no argument toggles sorting; `order` with no argument flips the direction). It reorders your tracked quests, so turning it off leaves the current order in place.
 
-Left-click **Sort** on the tracker header (or `/espiutils quests sort`) to track every quest in your log except dungeon and raid quests, sorted once in your chosen direction, even with automatic sorting off. On a client that doesn't report quest tags it can't tell which quests are dungeon or raid quests, so it tracks them all and says so. Right-click **Sort** to track only the green and grey quests in your log, dungeon quests included. If none qualify, it tracks up to five of your lowest-level quests regardless of sort direction. This is the same action as "Only green quests" in the options or `/espiutils quests keepeasy`. If the tracker can't take every quest, both keep the lowest levels. On Classic, both briefly expand collapsed quest log headers to see every quest, then collapse them again.
+Left-click **Sort** on the tracker header (or `/espiutils quests sort`) to track every quest in your log except dungeon and raid quests, sorted once in your chosen direction, even with automatic sorting off. On a client that doesn't report quest tags it can't tell which quests are dungeon or raid quests, so it tracks them all and says so. Right-click **Sort** to track only the green and grey quests in your log, dungeon quests included. If none qualify, it tracks up to five of your lowest-level quests regardless of sort direction. This is the same action as "Only green quests" in the options or `/espiutils quests keepeasy`. If the tracker can't take every quest, both keep the lowest levels. On Classic, both briefly expand collapsed quest log headers to see every quest, then collapse them again. Automatic sorting does the same when a tracked quest sits under a collapsed header.
 
 Automatic sorting only reorders the quests you already track; it never adds or removes any.
 

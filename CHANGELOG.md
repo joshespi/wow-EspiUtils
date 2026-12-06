@@ -1,5 +1,17 @@
 ﻿# Changelog
 
+## 1.16.0
+
+- New minimap button that opens the settings, so WoW Forever has a button to click too. Drag it around the minimap to move it. Hide it or reset its position on the main settings page or with `/espiutils minimap [show | hide | reset]`; the position and visibility are shared by all characters.
+
+## 1.15.2
+
+- On Classic, automatic sorting now places a tracked quest that sits under a collapsed quest log header, instead of leaving it where it was. Headers expand only when needed and collapse back afterwards.
+- On Classic, quest log headers that share a name collapse back correctly after Sort or Only green quests.
+- Sort and Only green quests no longer count a quest the game tracked on its own (such as a hidden quest) as one of yours when saying how many quests were tracked.
+- The options page has a Venmo link for optional support, next to the Bitcoin address.
+- Internal: the Raw Materials breakdown moved to its own file with no game API calls, so its specs run without stubs.
+
 ## 1.15.1
 
 - Quest sort uses the scaled level that sets a quest's colour, where the client scales quests, so the order matches what the tracker shows.
