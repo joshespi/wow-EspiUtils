@@ -1,53 +1,72 @@
 > Delete this file once every section below is done (or moved elsewhere). Remove a section as soon as it's completed.
 
-# Refactor plan: QuestSort.lua
+# Refactor plan: QuestSort.lua and Materials.lua follow-ups
 
-Specs: `spec/questsort_spec.lua` covers SortOnce, KeepEasy, Apply rollback and AutoSort on a modern and a Classic stub. Run with `docker run --rm -v "$PWD:/data" -w /data ghcr.io/lunarmodules/busted:v2.2.0 spec`. Keep it green after each section.
+Specs: `spec/` covers QuestSort (SortOnce, KeepEasy, Apply rollback, AutoSort on modern and Classic stubs) and the Materials breakdown. Run with `docker run --rm -v "$PWD:/data" -w /data ghcr.io/lunarmodules/busted:v2.2.0 spec`. Keep it green after each section.
 
-## One client-API adapter
+## Stable keys for Classic quests
 
-**Why:** Client detection is split. `ReadQuest`, `ReadWatches`, `ReadLog` and `EffectiveLevel` branch on `MODERN`, but `Add`/`Remove`, `WatchCount` and `IsDungeonQuest` each check for their own `C_QuestLog.*` functions. On a client where `C_QuestLog.AddQuestWatch` exists but `MODERN` is false, a log index (the Classic key) would go to a quest-ID API. Every new path adds another place to keep in sync.
+**Why:** Classic keys are log indexes, and they shift when headers expand or collapse. `API.withFullLog` works around this, but the rule that `ReadLog`, `ReadAll`, `Swap` and `TrackOnly` must run inside the window is only a comment, and nothing enforces it. A missed caller silently brings back the skipped-quest bug. Collapsed headers are also remembered by title, so two headers with the same title get collapsed wrong.
 
-**Where:** `QuestSort.lua`: `MODERN`, `ReadQuest`, `ReadWatches`, `ReadLog` (count), `Add`, `Remove`, `EffectiveLevel`, `IsDungeonQuest`, `WatchCount`.
+**Where:** `QuestSort.lua`, in the Classic branch of the `API` adapter (`read`, `watches`, `add`, `remove`, `withFullLog`), plus `SortOnce` and `KeepEasy`, which wrap their whole bodies in `withFullLog`.
 
-**Proposed approach:** At load, build one `API` table from either the modern or the Classic functions: `count()`, `read(i)`, `watches()` (keys in watch order), `add(key)`, `remove(key)`, `watchCount()`, `tagID(questID)`, `difficulty(q)`. The rest of the file calls only `API.*`. Keys stay quest IDs on modern and log indexes on Classic, chosen in one place.
+**Proposed approach:** Pick one of these:
+- (a) Key Classic quests by questID, and map questID to the current log index at the moment of add or remove, by scanning `GetQuestLogTitle`. Expansion is then only needed for reading.
+- (b) Make the window the unit of work. `API.session(fn)` passes `fn` a handle that has `read`, `watches` and `apply` on it, and `ReadAll` and `TrackOnly` take that handle. Out-of-window use then has nothing to call.
 
-**Risks / open questions:** Which Classic flavours (Era, Cata/MoP Classic) have a partial `C_QuestLog`? Check each `.toc` interface target before choosing per-function fallbacks or all-or-nothing. The spec stubs must match whichever mix is real. Also: on a client with neither `C_QuestLog.GetQuestTagInfo` nor global `GetQuestTagInfo`, `IsDungeonQuest` returns false, so Sort tracks dungeon and raid quests without a word; `tagID(questID)` should say when tags are unknown so SortOnce can tell the user.
+To fix duplicate header titles, remember headers by their order among headers rather than by title.
 
-**Suggested scope:** In: the adapter and switching callers over. Out: any behaviour change.
+**Related:** AutoSort runs outside the expanded window, so on Classic a tracked quest under a collapsed header has no log index. AutoSort can't place it, and it stays wherever it was in the tracker. Stable keys would fix this as well.
 
-## Expand Classic quest headers instead of backfilling from watches
+**Risks / open questions:**
+- Some old Classic clients may not return questID from `GetQuestLogTitle`. Check this per flavour before choosing (a).
+- `AddQuestWatch` on a quest under a collapsed header: does it work without expanding the header?
 
-**Why:** On Classic, `GetNumQuestLogEntries` doesn't see quests under collapsed headers. `ReadLog` makes up for it by adding tracked quests from `ReadWatches`, so untracked quests under a collapsed header are skipped. The README has to explain this ("skipped unless they're already tracked").
+**Suggested scope:** In scope: the Classic adapter, the callers of `withFullLog`, and specs for duplicate header titles. Out of scope: the retail branch.
 
-**Where:** `QuestSort.lua`: `ReadLog`, and `Apply` (keys are log indexes on Classic, so they shift when headers expand or collapse). `README.md`, Quest Tracker section.
+## One success check for Swap
 
-**Proposed approach:** Record which headers are collapsed, call `ExpandQuestHeader(0)`, read the log and apply the watches, then collapse the recorded headers again. Do the read and the apply inside one expanded window, because the indexes change on collapse. Drop the watch backfill and the README caveat.
+**Why:** `Apply` checks a swap by reading the watches back and comparing their order (`SameOrder`). `TrackOnly` still checks by watch count (`API.watchCount() - others < #wanted`). The count check can't see a reorder, and it breaks when the `read` filter and the watch count disagree. The retail `read` drops hidden, task and bounty quests, while Classic `watches()` is unfiltered, so they disagree in a different way on each client.
 
-**Risks / open questions:** Expanding fires `QUEST_LOG_UPDATE` and may flicker an open quest log. Indexes shift between expand and collapse, so the original state has to be recorded by header title. Does `AddQuestWatch` by index stay correct after re-collapsing? Test in game on Era.
+**Where:** `QuestSort.lua`: `Swap`, `Apply`, `TrackOnly`, and `API.watches` / `API.read` / `API.watchCount`.
 
-**Suggested scope:** In: the Classic path of SortOnce and KeepEasy. Out: retail and AutoSort, which only reads watches.
+**Proposed approach:**
+- Have `API.watches()` be the single definition of "tracked quests this module owns". Have it also return the count of the others, so the `others` math lives in one place.
+- Add `Verify(wanted)`, which compares watch keys only, with no `GetInfo` and no difficulty lookup. Use it in both `Apply` and `TrackOnly`. This also cuts `Apply`'s full `ReadWatches` re-read on the AutoSort path.
+- `TrackOnly` still needs a "taken" count for its message. Derive it from how many keys matched.
 
-## Verify Apply by order, not by count
+**Risks / open questions:** `TrackOnly` deliberately keeps a partial result rather than rolling back. Keep that behaviour, and only change how success is measured.
 
-**Why:** `Apply` checks the swap with `WatchCount() < others + #sorted`, where `others = WatchCount() - #list`. That only holds while `ReadQuest`'s filter (hidden, task, bounty) matches what `WatchCount` counts, and it can't tell when the game kept the quests but in the wrong order.
+**Suggested scope:** In scope: QuestSort's verify path and the adapter's watch functions. Out of scope: the sort order and the messages, except where "taken" changes.
 
-**Where:** `QuestSort.lua`: `Apply`.
+## Pure Materials core instead of the test seam
 
-**Proposed approach:** After the adds, compare `SameOrder(ReadWatches(), sorted)`. If they differ, roll back as today.
+**Why:** The specs reach `Compute` through `EspiUtils.Materials._test`, which only exists when `EspiUtils.__materialsTest` is set before load. That puts a test-only branch in shipped code, and every new local the specs need adds another export to it.
 
-**Risks / open questions:** Does `ReadWatches` ever return a different order right after the adds, before events settle? If it does, every Apply would roll back. AutoSort's MAX_PASSES already covers a game that reorders later. Check the tracker's watch-order behaviour on retail and Classic before switching.
+**Where:** `Materials.lua`: `Lookup`, `AddRaw`, `Expand`, `Compute`, `MAX_DEPTH`, and the `_test` block near the `EspiUtils.Materials` table. Also `spec/materials_spec.lua`.
 
-**Suggested scope:** In: Apply's success check and its spec cases. Out: the rollback itself.
+**Proposed approach:**
+- Move the pure breakdown logic into `MaterialsCore.lua`. It takes its data sources (recipe index, item counts, names, settings) as arguments and exports on `EspiUtils.MaterialsCore`.
+- `Materials.lua` calls it with the real WoW sources.
+- Specs load only the core file, with plain tables and no WoW stubs.
+- Add the new file to the `.toc` before `Materials.lua`.
 
-## Store the difficulty level once
+**Risks / open questions:** `Compute` may read upvalues such as `db` and the item cache. List them before splitting.
 
-**Why:** `IsEasy` judges by scaled level (`GetQuestDifficultyLevel`), but `Arrange`, `Unsorted` and `ComesBefore` sort by raw `q.level`. Only the KeepEasy fallback rewrites `q.level` to the scaled one. Sorting and colour can disagree on retail with level scaling.
+**Suggested scope:** In scope: the split, the `.toc` change, and pointing the specs at the core. Out of scope: any behaviour change to the breakdown.
 
-**Where:** `QuestSort.lua`: `ReadQuest`, `EffectiveLevel`, `IsEasy`, `KeepEasy` fallback, `ComesBefore`.
+## Shared spec helpers
 
-**Proposed approach:** Have `ReadQuest` store `difficulty` (scaled level where the client has it, otherwise `level`). Decide which one sorts: probably the scaled level everywhere, so the order matches the colours. Then drop the fallback's in-place rewrite.
+**Why:** `spec/questsort_spec.lua` and `spec/materials_spec.lua` each hand-roll the same save and restore of a GLOBALS list. They also each have their own fake `addon.Printer`, `SubTable` and `ApplyDefaults`. When those helpers change, both stubs have to be edited.
 
-**Risks / open questions:** This is a behaviour change: on retail, the automatic sort order can shift for scaled quests. Confirm with the user which level the tracker order should follow. Update the spec cases that use `diff`.
+**Where:** The `GLOBALS` / `saved` handling and the `addon` table in both spec files.
 
-**Suggested scope:** In: one level source per quest. Out: changing what counts as green.
+**Proposed approach:** Add `spec/helpers.lua` with:
+- `SaveGlobals(names)`, which returns a restore function
+- `FakeAddon(extra)`, which provides the common stubs
+
+`require` it from both specs. Busted runs from the repo root, so set `package.path` or use `.busted` config.
+
+**Risks / open questions:** None beyond the load path.
+
+**Suggested scope:** Specs only. No production code changes.

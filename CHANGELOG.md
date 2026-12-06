@@ -1,5 +1,10 @@
 ﻿# Changelog
 
+## 1.15.1
+
+- Quest sort uses the scaled level that sets a quest's colour, where the client scales quests, so the order matches what the tracker shows.
+- On Classic, Sort and Only green quests briefly expand collapsed quest log headers to see every quest, then collapse them again. A client with no quest tags tracks dungeon and raid quests too, and says so.
+
 ## 1.15.0
 
 - Quest tracker Sort (left-click, Sort now, `/espiutils quests sort`) now fills the tracker with every quest in your log, sorted in your chosen direction, and leaves out dungeon and raid quests. Automatic sorting still only reorders what you track.
