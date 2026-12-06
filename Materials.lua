@@ -453,6 +453,11 @@ EspiUtils.Materials = {
     end,
 }
 
+-- Spec seam: only exists when a spec sets EspiUtils.__materialsTest before loading this file.
+if EspiUtils.__materialsTest then
+    EspiUtils.Materials._test = { Compute = Compute, MAX_DEPTH = MAX_DEPTH }
+end
+
 -- Chat ----------------------------------------------------------------------------------
 
 local function PrintBreakdown(count)
