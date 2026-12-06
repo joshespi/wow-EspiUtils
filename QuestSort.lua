@@ -21,88 +21,192 @@ local CQ = C_QuestLog
 
 -- One adapter over the client's quest API; no quest call below goes around it.
 -- The functions that take or return a key are chosen all-or-nothing: the full
--- C_QuestLog set (retail, keys are quest IDs) or the global Classic set (keys are
--- log indexes), never a mix, so a log index can't reach a quest-ID function.
+-- C_QuestLog set (retail) or the global Classic set, never a mix. Keys are quest
+-- IDs on both; the Classic set looks up a quest's current log index itself when
+-- it needs one, so a key never goes stale when headers expand or collapse. No
+-- function here takes or returns a log index.
 -- Lookups by quest ID (tags, difficulty) take whichever function the client has.
---   count()          entries in the quest log
---   read(i)          { key, questID, level, title } for log entry i, or nil
---   watches()        log indexes of the tracked quests, in watch order
---   add(key), remove(key), watchCount()
+--   readLog()        every quest in the log as { key, questID, level, title },
+--                    quests under collapsed headers included; leaves out headers,
+--                    hidden, task and bounty quests (retail) and entries with no
+--                    quest ID (Classic)
+--   watches()        the tracked quests this module owns, as readLog() gives them,
+--                    in watch order, and how many watches it left out by the same
+--                    rule (otherWatches: they still take tracker slots)
+--   add(key), remove(key)
 --   difficulty(questID)  the scaled level the quest's colour comes from, or nil
 --                    where the client doesn't scale
 --   tagID(questID)   the quest's tag ID, or nil (untagged, or no tag API)
 --   hasTags          whether the client has a tag API at all
---   withFullLog(fn)  runs fn with every quest in reach of count/read (Classic
---                    expands collapsed headers around it); log indexes are only
---                    good inside fn
+--   withFullLog(fn)  runs fn as one window, returning fn's first value. Classic
+--                    expands collapsed headers the first time something inside
+--                    needs the full log and collapses them back when fn ends,
+--                    error or not; nested calls just run fn. Every function above
+--                    opens its own window when called outside one; callers wrap a
+--                    batch only to keep it to one expand.
 local API = {}
 local MODERN = CQ and CQ.GetNumQuestWatches and CQ.GetQuestIDForQuestWatchIndex
     and CQ.GetLogIndexForQuestID and CQ.GetInfo and CQ.GetNumQuestLogEntries
     and CQ.AddQuestWatch and CQ.RemoveQuestWatch
 if MODERN then
-    function API.count() return CQ.GetNumQuestLogEntries() end
-    function API.read(index)
+    -- The entry at log index, or nil when left out.
+    local function ReadAt(index)
         local info = CQ.GetInfo(index)
         if info and not info.isHeader and not info.isHidden and not info.isTask and not info.isBounty and info.questID then
             return { key = info.questID, questID = info.questID, level = info.level or 0, title = info.title or "" }
         end
     end
-    function API.watches()
+    function API.readLog()
         local list = {}
-        for i = 1, CQ.GetNumQuestWatches() do
-            local id = CQ.GetQuestIDForQuestWatchIndex(i)
-            list[#list + 1] = id and CQ.GetLogIndexForQuestID(id) or nil
-        end
+        for i = 1, CQ.GetNumQuestLogEntries() do list[#list + 1] = ReadAt(i) end
         return list
+    end
+    function API.watches()
+        local list, total = {}, CQ.GetNumQuestWatches()
+        for i = 1, total do
+            local id = CQ.GetQuestIDForQuestWatchIndex(i)
+            local index = id and CQ.GetLogIndexForQuestID(id)
+            list[#list + 1] = index and ReadAt(index) or nil
+        end
+        return list, total - #list
     end
     function API.add(key) return CQ.AddQuestWatch(key) end
     function API.remove(key) return CQ.RemoveQuestWatch(key) end
-    function API.watchCount() return CQ.GetNumQuestWatches() end
     -- the retail log lists quests under collapsed headers too
-    function API.withFullLog(fn) fn() end
+    function API.withFullLog(fn) return (fn()) end
 else
+    -- The Classic log loop doesn't see quests under collapsed headers, and log
+    -- indexes shift when headers expand or collapse. So keys are quest IDs, looked
+    -- up to a log index at the moment of each call, and the full log is reached by
+    -- expanding every header inside a withFullLog window and collapsing back after.
     local canRead = GetQuestLogTitle and GetNumQuestLogEntries
-    function API.count() return canRead and GetNumQuestLogEntries() or 0 end
-    function API.read(index)
-        local title, level, _, isHeader, _, _, _, questID = GetQuestLogTitle(index)
-        if title and not isHeader then
-            return { key = index, questID = questID, level = level or 0, title = title }
-        end
-    end
-    function API.watches()
-        local list = {}
-        if canRead and GetNumQuestWatches and GetQuestIndexForWatch then
-            for i = 1, GetNumQuestWatches() do
-                list[#list + 1] = GetQuestIndexForWatch(i)
+    local canWatch = canRead and GetNumQuestWatches and GetQuestIndexForWatch
+    local inWindow = false -- inside a withFullLog window; the outermost one collapses back
+    local collapsedOrdinals -- once this window expanded: the collapsed headers by ordinal
+                            -- (1st header, 2nd ...), which expanding doesn't change
+
+    -- Expands every header for the rest of the window, once, remembering which were
+    -- collapsed.
+    local function ExpandAll()
+        if collapsedOrdinals or not (canRead and ExpandQuestHeader and CollapseQuestHeader) then return end
+        collapsedOrdinals = {}
+        local ordinal, any = 0, false
+        for i = 1, GetNumQuestLogEntries() do
+            local _, _, _, isHeader, isCollapsed = GetQuestLogTitle(i)
+            if isHeader then
+                ordinal = ordinal + 1
+                if isCollapsed then collapsedOrdinals[ordinal], any = true, true end
             end
         end
-        return list
+        if any then ExpandQuestHeader(0) end
     end
-    function API.add(key) return AddQuestWatch(key) end
-    function API.remove(key) return RemoveQuestWatch(key) end
-    function API.watchCount() return GetNumQuestWatches and GetNumQuestWatches() or 0 end
-    -- The Classic log loop doesn't see quests under collapsed headers, so expand them
-    -- all, run fn, then collapse the ones that were collapsed. Log indexes shift on
-    -- expand and collapse, so headers are remembered by title, and fn has to read
-    -- and change the watches inside the one expanded window.
-    function API.withFullLog(fn)
-        local expand, collapse = ExpandQuestHeader, CollapseQuestHeader
-        if not (canRead and expand and collapse) then return fn() end
-        local collapsed = {}
+
+    -- Collapses the headers ExpandAll found collapsed, bottom up, so collapsing a
+    -- header doesn't shift the ones above it.
+    local function CollapseBack()
+        local collapsed = collapsedOrdinals
+        collapsedOrdinals = nil
+        if not (collapsed and next(collapsed)) then return end
+        local headers = {}
         for i = 1, GetNumQuestLogEntries() do
-            local title, _, _, isHeader, isCollapsed = GetQuestLogTitle(i)
-            if title and isHeader and isCollapsed then collapsed[title] = true end
+            if select(4, GetQuestLogTitle(i)) then headers[#headers + 1] = i end
         end
-        if not next(collapsed) then return fn() end
-        expand(0)
-        local ok, err = pcall(fn)
-        -- bottom up, so collapsing a header doesn't shift the ones above it
-        for i = GetNumQuestLogEntries(), 1, -1 do
-            local title, _, _, isHeader = GetQuestLogTitle(i)
-            if isHeader and collapsed[title] then collapse(i) end
+        for ordinal = #headers, 1, -1 do
+            if collapsed[ordinal] then CollapseQuestHeader(headers[ordinal]) end
         end
-        if not ok then error(err, 0) end
     end
+
+    function API.withFullLog(fn)
+        if inWindow then return (fn()) end
+        inWindow = true
+        local ok, result = pcall(fn)
+        inWindow = false
+        -- fn's own error wins over one from collapsing back
+        local collapsed, collapseErr = pcall(CollapseBack)
+        if not ok then error(result, 0) end
+        if not collapsed then error(collapseErr, 0) end
+        return result
+    end
+
+    -- The entry at log index. An entry with no quest ID has no key that survives a
+    -- shift, so it is left out; its watch counts as an other.
+    local function ReadAt(index)
+        local title, level, _, isHeader, _, _, _, questID = GetQuestLogTitle(index)
+        if title and not isHeader and questID then
+            return { key = questID, questID = questID, level = level or 0, title = title }
+        end
+    end
+
+    function API.readLog()
+        if not canRead then return {} end
+        return API.withFullLog(function()
+            ExpandAll()
+            local list = {}
+            for i = 1, GetNumQuestLogEntries() do list[#list + 1] = ReadAt(i) end
+            return list
+        end)
+    end
+
+    -- The log index of questID among the entries in sight, or nil. Scans the log on
+    -- every call, so an index is never stale even if the log moved since the last.
+    local function FindQuest(questID)
+        for i = 1, GetNumQuestLogEntries() do
+            local _, _, _, isHeader, _, _, _, id = GetQuestLogTitle(i)
+            if id == questID and not isHeader then return i end
+        end
+    end
+
+    -- The log index of questID now, expanding the headers if it isn't in sight, so
+    -- a watch is never added or removed under a collapsed header.
+    local function IndexOf(questID)
+        if not canRead then return end
+        local index = FindQuest(questID)
+        if not index and not collapsedOrdinals then
+            ExpandAll()
+            index = FindQuest(questID)
+        end
+        return index
+    end
+
+    -- The owned watches as the log stands, and whether a watch had no log index (its
+    -- quest is under a collapsed header).
+    local function ScanWatches()
+        local list, missing = {}, false
+        for i = 1, GetNumQuestWatches() do
+            local index = GetQuestIndexForWatch(i)
+            if index and index > 0 then
+                list[#list + 1] = ReadAt(index)
+            else
+                missing = true
+            end
+        end
+        return list, missing
+    end
+
+    -- The owned watches, expanding the headers if one is out of sight. otherWatches counts
+    -- every watch not in the list: no quest ID, or no log index even with the
+    -- headers expanded.
+    function API.watches()
+        local list = canWatch and API.withFullLog(function()
+            local list, missing = ScanWatches()
+            if missing and not collapsedOrdinals then
+                ExpandAll()
+                list = ScanWatches()
+            end
+            return list
+        end) or {}
+        local total = GetNumQuestWatches and GetNumQuestWatches() or 0
+        return list, total - #list
+    end
+    -- Calls watchFn (AddQuestWatch or RemoveQuestWatch) with key's current log index.
+    local function WatchAt(key, watchFn)
+        API.withFullLog(function()
+            local index = IndexOf(key)
+            if index then watchFn(index) end
+        end)
+    end
+    function API.add(key) WatchAt(key, AddQuestWatch) end
+    function API.remove(key) WatchAt(key, RemoveQuestWatch) end
 end
 
 local getTag = CQ and CQ.GetQuestTagInfo and function(questID)
@@ -119,32 +223,26 @@ function API.difficulty(questID)
     if questID and getDifficulty then return getDifficulty(questID) end
 end
 
--- Quests as { key, level, difficulty, title, questID }. key is the quest ID on
--- retail and the log index on Classic; it is what API.add/remove take. difficulty
--- is the level the quest's colour comes from (scaled where the client scales) and
--- is what sorting and the green check use.
-local function ReadQuest(index)
-    local q = API.read(index)
+-- Quests as { key, level, difficulty, title, questID }. key is the quest ID; it is
+-- what API.add/remove take. difficulty is the level the quest's colour comes from
+-- (scaled where the client scales) and is what sorting and the green check use.
+local function AddDifficulty(q)
     if q then q.difficulty = API.difficulty(q.questID) or q.level end
     return q
 end
 
--- The tracked quests, in watch order.
+-- The tracked quests this module owns, in watch order, and how many other watches
+-- (ones we never touch) still take tracker slots.
 local function ReadWatches()
-    local list = {}
-    for _, index in ipairs(API.watches()) do
-        list[#list + 1] = ReadQuest(index)
-    end
-    return list
+    local list, otherWatches = API.watches()
+    for _, q in ipairs(list) do AddDifficulty(q) end
+    return list, otherWatches
 end
 
--- Every quest in the log, tracked or not. On Classic, call inside API.withFullLog so
--- quests under collapsed headers are seen.
+-- Every quest in the log, tracked or not, quests under collapsed headers included.
 local function ReadLog()
-    local list = {}
-    for i = 1, API.count() do
-        list[#list + 1] = ReadQuest(i)
-    end
+    local list = API.readLog()
+    for _, q in ipairs(list) do AddDifficulty(q) end
     return list
 end
 
@@ -221,13 +319,29 @@ local function Unsorted()
 end
 
 -- Untracks the quests in from, then tracks the quests in to, in that order. Returns
--- the error if a call failed partway.
+-- the error if a call failed partway. One window, so Classic expands at most once.
 local function Swap(from, to)
-    local _, err = pcall(function()
+    local _, err = pcall(API.withFullLog, function()
         for _, q in ipairs(from) do API.remove(q.key) end
         for _, q in ipairs(to) do API.add(q.key) end
     end)
     return err
+end
+
+-- Whether the owned watches are exactly wanted, in order. No difficulty lookups.
+local function Verify(wanted)
+    return SameOrder((API.watches()), wanted)
+end
+
+-- How many of wanted the owned watches include.
+local function Taken(wanted)
+    local tracked = {}
+    for _, q in ipairs((API.watches())) do tracked[q.key] = true end
+    local taken = 0
+    for _, q in ipairs(wanted) do
+        if tracked[q.key] then taken = taken + 1 end
+    end
+    return taken
 end
 
 -- Reorders the watches in list as sorted. If the watches don't come out in that
@@ -239,8 +353,8 @@ local function Apply(list, sorted)
     if err then
         Print("couldn't reorder the tracker: " .. tostring(err))
     end
-    local ok, now = pcall(ReadWatches)
-    if not (ok and SameOrder(now, sorted)) then
+    local ok, same = pcall(Verify, sorted)
+    if not (ok and same) then
         Swap(sorted, list)
         paused = true
         Print("the game wouldn't keep the sorted order; sorting paused until you toggle it.")
@@ -260,48 +374,51 @@ local function AutoSort()
         EspiUtils.AfterCombat("questSort", Schedule)
         return
     end
-    local list, sorted = Unsorted()
-    if not list then
-        ClearPause()
-        return
-    end
-    if paused then return end
-    -- Each pass's own watch events bring us back here; if the order never
-    -- settles (the game refuses to keep it), stop instead of looping.
-    passes = passes + 1
-    if passes > MAX_PASSES then
-        paused = true
-        Print("the game keeps changing the tracker order back; sorting paused until you toggle it.")
-        return
-    end
-    Apply(list, sorted)
+    -- one window, so a watch under a collapsed Classic header costs one expand
+    API.withFullLog(function()
+        local list, sorted = Unsorted()
+        if not list then
+            ClearPause()
+            return
+        end
+        if paused then return end
+        -- Each pass's own watch events bring us back here; if the order never
+        -- settles (the game refuses to keep it), stop instead of looping.
+        passes = passes + 1
+        if passes > MAX_PASSES then
+            paused = true
+            Print("the game keeps changing the tracker order back; sorting paused until you toggle it.")
+            return
+        end
+        Apply(list, sorted)
+    end)
 end
 
--- The tracked quests, every quest in the log, and the log quests keep(q) accepts.
--- Prints and returns nil when the quest log can't be read. Call inside API.withFullLog.
+-- The tracked quests, every quest in the log, the log quests keep(q) accepts, and
+-- how many other watches take tracker slots. Prints and returns nil when the quest
+-- log can't be read.
 local function ReadAll(keep)
-    local ok, watches, log, kept = pcall(function()
-        local watches = ReadWatches()
+    local ok, watches, log, kept, otherWatches = pcall(function()
+        local watches, otherWatches = ReadWatches()
         local log, kept = ReadLog(), {}
         for _, q in ipairs(log) do
             if keep(q) then kept[#kept + 1] = q end
         end
-        return watches, log, kept
+        return watches, log, kept, otherWatches
     end)
-    if ok then return watches, log, kept end
+    if ok then return watches, log, kept, otherWatches end
     Print("couldn't read the quest log: " .. tostring(watches))
 end
 
 -- Tracks exactly wanted, arranged, in place of watches. Keeps at most limit, and no
--- more than the tracker has room for; past either the highest levels are dropped.
--- Prints done (%d: how many) after a change. Quests the game won't track are left
--- out rather than undoing the rest.
-local function TrackOnly(watches, wanted, done, limit)
-    -- watches we never touch (hidden, task or bounty quests) that still take slots
-    local others = API.watchCount() - #watches
+-- more than the tracker has room for after the otherWatches we never touch
+-- (hidden, task or bounty quests, or Classic entries with no quest ID); past either
+-- the highest levels are dropped. Prints done (%d: how many) after a change. Quests
+-- the game won't track are left out rather than undoing the rest.
+local function TrackOnly(watches, otherWatches, wanted, done, limit)
     local cap = WatchCap()
     if cap then
-        cap = math.max(cap - others, 0)
+        cap = math.max(cap - otherWatches, 0)
         if cap == 0 then
             Print("no room in the tracker: other tracked quests fill it.")
             return
@@ -314,9 +431,14 @@ local function TrackOnly(watches, wanted, done, limit)
         return
     end
     local err = Swap(watches, wanted)
-    local taken = API.watchCount() - others
     if err then
         Print("couldn't update the tracker: " .. tostring(err))
+        return
+    end
+    -- The swap went through; a failed read-back only loses the count.
+    local ok, taken = pcall(Taken, wanted)
+    if not ok then
+        Print("updated the tracker, but couldn't read it back: " .. tostring(taken))
     elseif taken < #wanted then
         Print(done:format(taken) .. (" The game wouldn't track the other %d."):format(#wanted - taken))
     else
@@ -325,12 +447,13 @@ local function TrackOnly(watches, wanted, done, limit)
 end
 
 -- Tracks every quest in the log except dungeon and raid quests, sorted in the
--- chosen direction, even with sorting off. Also clears a pause.
+-- chosen direction, even with sorting off. Also clears a pause. SortOnce and
+-- KeepEasy run in one window so Classic expands its headers at most once.
 local function SortOnce()
     if TrackerLocked() then return end
     ClearPause()
     API.withFullLog(function()
-        local watches, _, wanted = ReadAll(function(q) return not IsDungeonQuest(q) end)
+        local watches, _, wanted, otherWatches = ReadAll(function(q) return not IsDungeonQuest(q) end)
         if not watches then return end
         if #wanted == 0 then
             Print("no quests to track outside dungeons and raids.")
@@ -341,7 +464,7 @@ local function SortOnce()
             suffix = ""
             Print("this client doesn't say which quests are dungeon or raid quests, so some may be tracked.")
         end
-        TrackOnly(watches, wanted, "tracking %d quest(s), " .. ORDER_TEXT[db.order] .. "." .. suffix)
+        TrackOnly(watches, otherWatches, wanted, "tracking %d quest(s), " .. ORDER_TEXT[db.order] .. "." .. suffix)
     end)
 end
 
@@ -350,12 +473,12 @@ end
 local function KeepEasy()
     if TrackerLocked() then return end
     API.withFullLog(function()
-        local watches, log, easy = ReadAll(IsEasy)
+        local watches, log, easy, otherWatches = ReadAll(IsEasy)
         if not watches then return end
         if #easy > 0 then
-            TrackOnly(watches, easy, "tracking %d green or grey quest(s).")
+            TrackOnly(watches, otherWatches, easy, "tracking %d green or grey quest(s).")
         elseif #log > 0 then
-            TrackOnly(watches, log, "no green or grey quests in your log. Tracking the %d lowest-level quest(s).",
+            TrackOnly(watches, otherWatches, log, "no green or grey quests in your log. Tracking the %d lowest-level quest(s).",
                 FALLBACK_KEEP)
         else
             Print("no quests in your log.")
