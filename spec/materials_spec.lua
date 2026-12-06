@@ -1,9 +1,7 @@
--- Unit specs for the Raw Materials breakdown in Materials.lua, run with: busted spec/materials_spec.lua
--- Materials.lua is loaded fresh per test with WoW stubs; Compute is reached through the
--- EspiUtils.Materials._test seam, which only exists when __materialsTest is set first.
+-- Unit specs for the pure Raw Materials breakdown in MaterialsCore.lua, run with: busted spec/materials_spec.lua
+-- The core takes its data as plain tables and functions, so no WoW stubs are needed.
 
-local GLOBALS = { "C_TradeSkillUI", "C_Item", "C_Timer", "CreateFrame", "Enum", "ProfessionsFrame",
-    "InCombatLockdown" }
+local helpers = require("helpers")
 
 -- Item IDs used throughout.
 local TOP, BOLT, THREAD = 100, 10, 20
@@ -11,59 +9,32 @@ local PLAYER_PROF = 1
 
 -- opts: recipes (outputItemID -> index entry), top (reagents of recipe 1 as { {id, qty} }),
 -- owned (itemID -> count), names (itemID -> name), settings (overrides for the materials db),
--- profession (what the open profession reports)
-local saved = {}
+-- profession (what the open profession reports), recipeName (replaces the recipe name source)
 local function Setup(opts)
     local owned = opts.owned or {}
     local names = opts.names or {}
-    local slots = {}
-    for _, r in ipairs(opts.top) do
-        slots[#slots + 1] = { reagents = { { itemID = r[1] } }, quantityRequired = r[2], reagentType = 1 }
-    end
+    local top = {}
+    for _, r in ipairs(opts.top) do top[#top + 1] = { id = r[1], qty = r[2] } end
 
-    _G.Enum = { CraftingReagentType = { Modifying = 2, Finishing = 3 } }
-    _G.ProfessionsFrame = nil
-    _G.InCombatLockdown = function() return false end
-    _G.C_Timer = { After = function() end }
-    _G.C_Item = {
-        GetItemNameByID = function(id) return names[id] end,
-        RequestLoadItemDataByID = function() end,
-        GetItemCount = function(id) return owned[id] end,
-    }
-    _G.C_TradeSkillUI = {
-        GetAllRecipeIDs = function() return {} end,
-        GetRecipeInfo = function(id) return { name = "Recipe " .. id, learned = true } end,
-        GetRecipeSchematic = function(id)
-            if id == 1 then return { outputItemID = TOP, reagentSlotSchematics = slots } end
-        end,
-        GetBaseProfessionInfo = function() return { professionID = opts.profession or PLAYER_PROF } end,
-    }
-    _G.CreateFrame = function()
-        local f = {}
-        function f.SetScript() end
-        function f.RegisterEvent() end
-        function f.UnregisterAllEvents() end
-        return f
-    end
+    local settings = { useIntermediates = true, expandOthers = true }
+    for k, v in pairs(opts.settings or {}) do settings[k] = v end
 
-    local addon = {
-        __materialsTest = true,
-        Printer = function() return function() end end,
-        SubTable = function(store, key)
-            store[key] = store[key] or {}
-            return store[key]
-        end,
-        ApplyDefaults = function(db, defaults)
-            for k, v in pairs(defaults) do
-                if db[k] == nil then db[k] = v end
-            end
-        end,
+    local src = {
+        recipes = opts.recipes or {},
+        settings = settings,
+        profession = opts.profession or PLAYER_PROF,
+        reagents = function(id) if id == 1 then return top end end,
+        recipeName = opts.recipeName or function(id) return "Recipe " .. id end,
+        owned = function(id) return owned[id] or 0 end,
+        itemName = function(id) return names[id] or ("item:" .. id) end,
     }
-    assert(loadfile("Materials.lua"))("EspiUtils", addon)
-    local settings = { materials = { recipes = opts.recipes or {} } }
-    for k, v in pairs(opts.settings or {}) do settings.materials[k] = v end
-    addon.InitializeMaterials(settings)
-    return addon.Materials._test
+    local addon = {}
+    assert(loadfile("MaterialsCore.lua"))("EspiUtils", addon)
+    local core = addon.MaterialsCore
+    return {
+        MAX_DEPTH = core.MAX_DEPTH,
+        Compute = function(recipeID, count) return core.Compute(src, recipeID, count) end,
+    }
 end
 
 local function Entry(recipeID, yield, reagents, extra)
@@ -72,13 +43,7 @@ local function Entry(recipeID, yield, reagents, extra)
     return e
 end
 
--- Row and step lookups by item ID.
-local function RowOf(result, id)
-    for _, row in ipairs(result.raw) do if row.id == id then return row end end
-end
-local function StepOf(result, id)
-    for _, step in ipairs(result.steps) do if step.id == id then return step end end
-end
+local RowOf, StepOf = helpers.RowOf, helpers.StepOf
 
 -- Top recipe 1 needs 5 bolts; a bolt recipe makes 2 from 3 thread.
 local function BoltRecipes()
@@ -91,21 +56,6 @@ local function BoltSetup(extra)
 end
 
 describe("Materials Compute", function()
-    before_each(function()
-        for _, name in ipairs(GLOBALS) do saved[name] = _G[name] end
-    end)
-    after_each(function()
-        for _, name in ipairs(GLOBALS) do _G[name] = saved[name] end
-    end)
-
-    it("is not exposed without the spec flag", function()
-        _G.C_TradeSkillUI = nil
-        local addon = { Printer = function() return function() end end }
-        _G.CreateFrame = function() return { SetScript = function() end } end
-        assert(loadfile("Materials.lua"))("EspiUtils", addon)
-        assert.is_nil(addon.Materials._test)
-    end)
-
     it("returns nil when the recipe has no schematic", function()
         local t = BoltSetup()
         assert.is_nil(t.Compute(999, 1))
@@ -161,11 +111,6 @@ describe("Materials Compute", function()
         local result = t.Compute(1, 1)
         assert.is_nil(RowOf(result, BOLT))
         assert.equals(9, RowOf(result, THREAD).need)
-    end)
-
-    it("treats a nil owned count as 0", function()
-        local t = BoltSetup({ owned = {} })
-        assert.is_nil(RowOf(t.Compute(1, 1), BOLT))
     end)
 
     it("ignores owned intermediates when useIntermediates is off", function()
@@ -314,9 +259,9 @@ describe("Materials Compute", function()
         assert.same({ "Mid:2", "Zeta:2", "Alpha:0", "Beta:0" }, order)
     end)
 
-    it("falls back to item:<id> for unloaded names", function()
-        local t = Setup({ recipes = {}, top = { { 61, 1 } } })
-        assert.equals("item:61", t.Compute(1, 1).raw[1].name)
+    it("falls back to recipe <id> when the recipe name can't be read", function()
+        local t = Setup({ recipes = {}, top = { { 61, 1 } }, recipeName = function() end })
+        assert.equals("recipe 1", t.Compute(1, 1).name)
     end)
 
     it("flags varies when a used recipe has a variable yield", function()

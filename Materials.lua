@@ -13,7 +13,6 @@ local DEFAULTS = {
     useIntermediates = true,
     expandOthers = true,
 }
-local MAX_DEPTH = 6
 local PANEL_WIDTH = 330
 local ROW_HEIGHT = 18
 
@@ -34,10 +33,6 @@ local function ItemName(id)
     local name = C_Item.GetItemNameByID(id)
     if not name then C_Item.RequestLoadItemDataByID(id) end
     return name or ("item:" .. id)
-end
-
-local function Owned(id)
-    return C_Item.GetItemCount(id, db.countBank, false, db.countBank) or 0
 end
 
 -- Recipe index ------------------------------------------------------------------------
@@ -99,85 +94,30 @@ end
 
 -- Expansion ---------------------------------------------------------------------------
 
-local function Lookup(id, ctx)
-    local entry = recipes[id]
-    if not entry or entry.recipeID == ctx.topRecipe then return nil end
-    if not db.expandOthers and entry.profession and ctx.profession and entry.profession ~= ctx.profession then
-        return nil
-    end
-    return entry
-end
-
--- Adds `need` of id to the material rows (raw mats, plus intermediates used from the bags).
-local function AddRaw(id, need, ctx)
-    if need <= 0 then return end
-    if not ctx.rawNeed[id] then
-        ctx.rawNeed[id] = 0
-        ctx.raw[#ctx.raw + 1] = id
-    end
-    ctx.rawNeed[id] = ctx.rawNeed[id] + need
-end
-
-local function Expand(id, need, ctx, path, depth)
-    local entry = depth <= MAX_DEPTH and not path[id] and Lookup(id, ctx)
-    if not entry then
-        AddRaw(id, need, ctx)
-        return
-    end
-    if db.useIntermediates then
-        if ctx.pool[id] == nil then ctx.pool[id] = Owned(id) end
-        local take = math.min(ctx.pool[id], need)
-        ctx.pool[id] = ctx.pool[id] - take
-        need = need - take
-        -- Intermediates used from the bags still get a row, or they vanish from the list.
-        AddRaw(id, take, ctx)
-    end
-    if need <= 0 then return end
-    local crafts = math.ceil(need / entry.yield)
-    path[id] = true
-    for _, reagent in ipairs(entry.reagents) do
-        Expand(reagent.id, reagent.qty * crafts, ctx, path, depth + 1)
-    end
-    path[id] = nil
-    if entry.varies then ctx.varies = true end
-    local step = ctx.stepOf[id]
-    if not step then
-        step = { id = id, crafts = 0, yield = entry.yield }
-        ctx.stepOf[id] = step
-        ctx.steps[#ctx.steps + 1] = step
-    end
-    step.crafts = step.crafts + crafts
-end
-
--- Breakdown of `count` crafts of recipeID: { name, count, raw = { {id, need, have, short} },
--- steps = { {id, crafts, yield} }, varies }. nil when the recipe can't be read.
-local function Compute(recipeID, count)
-    local schematic = TS.GetRecipeSchematic(recipeID, false)
-    if not schematic then return nil end
-    local reagents = ReadReagents(schematic)
-    if #reagents == 0 then return nil end
-    local ctx = {
-        topRecipe = recipeID, profession = CurrentProfession(),
-        raw = {}, rawNeed = {}, steps = {}, stepOf = {}, pool = {}, varies = false,
+-- The src table MaterialsCore.Compute reads, built from the live WoW sources.
+local function BuildSource(store, index)
+    return {
+        recipes = index,
+        settings = store,
+        profession = CurrentProfession(),
+        reagents = function(id)
+            local schematic = TS.GetRecipeSchematic(id, false)
+            return schematic and ReadReagents(schematic) or nil
+        end,
+        recipeName = function(id)
+            local info = TS.GetRecipeInfo(id)
+            return info and info.name
+        end,
+        owned = function(id)
+            return C_Item.GetItemCount(id, store.countBank, false, store.countBank) or 0
+        end,
+        itemName = ItemName,
     }
-    for _, reagent in ipairs(reagents) do
-        Expand(reagent.id, reagent.qty * count, ctx, {}, 1)
-    end
-    local result = { count = count, raw = {}, steps = ctx.steps, varies = ctx.varies }
-    local info = TS.GetRecipeInfo(recipeID)
-    result.name = info and info.name or ("recipe " .. recipeID)
-    for _, id in ipairs(ctx.raw) do
-        local need = ctx.rawNeed[id]
-        local have = Owned(id)
-        result.raw[#result.raw + 1] = { id = id, need = need, have = have, short = math.max(0, need - have),
-            name = ItemName(id) }
-    end
-    -- What you're missing first, then by name.
-    table.sort(result.raw, function(a, b)
-        if a.short ~= b.short then return a.short > b.short end
-        return a.name < b.name
-    end)
-    return result
+end
+
+-- Breakdown of `count` crafts of recipeID (see MaterialsCore.lua).
+local function Compute(recipeID, count)
+    return EspiUtils.MaterialsCore.Compute(BuildSource(db, recipes), recipeID, count)
 end
 
 local VARIES_NOTE = "Some yields vary; the minimum is assumed."
@@ -441,6 +381,7 @@ end
 EspiUtils.Materials = {
     GetSettings = function() return db end,
     SetEnabled = SetEnabled,
+    BuildSource = BuildSource,
     Set = function(key, on)
         if key == "showPanel" then return SetPanelShown(on) end
         db[key] = on and true or false
@@ -452,11 +393,6 @@ EspiUtils.Materials = {
         SetPanelShown(db.showPanel)
     end,
 }
-
--- Spec seam: only exists when a spec sets EspiUtils.__materialsTest before loading this file.
-if EspiUtils.__materialsTest then
-    EspiUtils.Materials._test = { Compute = Compute, MAX_DEPTH = MAX_DEPTH }
-end
 
 -- Chat ----------------------------------------------------------------------------------
 
