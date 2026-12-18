@@ -68,6 +68,8 @@ Automatic sorting only reorders the quests you already track; it never adds or r
 
 Adds a panel beside the professions window that breaks the selected recipe down to raw materials for the number in the Create box: Need, Have and Short, plus the crafts in order (for example the bolts a Copper Modulator needs). "Use intermediates I already have" lets owned intermediates reduce the totals. Recipes are indexed as you open each profession, so open Mining once for Copper Bar to expand to ore. `/espiutils mats [count]` prints the breakdown to chat; `on | off | status | panel` control it.
 
+To plan several crafts at once, click **Add selected** to put the selected recipe on the craft list at the Create box count (clicking it again adds that many more). Each entry has -, + and a count box (shift-click -/+ for 5) and x to remove it; **Clear** empties the list. While the list has entries, the panel shows one combined breakdown for everything on it, for example five Copper Modulators plus a Bronze Strut, with intermediates you own counted once. `/espiutils mats add [count]`, `list` and `clear` do the same from chat. The list is saved per character.
+
 ### Mouseover Macros
 
 Keeps a character macro named `MO <spell>` for each spell in a per-class list:
@@ -92,6 +94,10 @@ When you level up, a "Boosh!" alert tells you that you booshed (hover over it fo
 ## Install
 
 Copy the `EspiUtils` folder into `_retail_/Interface/AddOns/` (or the Forever equivalent).
+
+## Development
+
+Developers: see the [behavior spec](docs/spec.md) for rules, defaults, saved data and client support.
 
 ## Feedback and support
 

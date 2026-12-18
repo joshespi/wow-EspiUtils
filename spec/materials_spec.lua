@@ -8,13 +8,20 @@ local TOP, BOLT, THREAD = 100, 10, 20
 local PLAYER_PROF = 1
 
 -- opts: recipes (outputItemID -> index entry), top (reagents of recipe 1 as { {id, qty} }),
+-- reagents (recipeID -> reagents as { {id, qty} }, for recipes other than 1),
 -- owned (itemID -> count), names (itemID -> name), settings (overrides for the materials db),
 -- profession (what the open profession reports), recipeName (replaces the recipe name source)
 local function Setup(opts)
     local owned = opts.owned or {}
     local names = opts.names or {}
-    local top = {}
-    for _, r in ipairs(opts.top) do top[#top + 1] = { id = r[1], qty = r[2] } end
+    local function Reagents(list)
+        local out = {}
+        for _, r in ipairs(list) do out[#out + 1] = { id = r[1], qty = r[2] } end
+        return out
+    end
+    local byRecipe = {}
+    for id, list in pairs(opts.reagents or {}) do byRecipe[id] = Reagents(list) end
+    if opts.top then byRecipe[1] = Reagents(opts.top) end
 
     local settings = { useIntermediates = true, expandOthers = true }
     for k, v in pairs(opts.settings or {}) do settings[k] = v end
@@ -23,7 +30,7 @@ local function Setup(opts)
         recipes = opts.recipes or {},
         settings = settings,
         profession = opts.profession or PLAYER_PROF,
-        reagents = function(id) if id == 1 then return top end end,
+        reagents = function(id) return byRecipe[id] end,
         recipeName = opts.recipeName or function(id) return "Recipe " .. id end,
         owned = function(id) return owned[id] or 0 end,
         itemName = function(id) return names[id] or ("item:" .. id) end,
@@ -33,7 +40,11 @@ local function Setup(opts)
     local core = addon.MaterialsCore
     return {
         MAX_DEPTH = core.MAX_DEPTH,
-        Compute = function(recipeID, count) return core.Compute(src, recipeID, count) end,
+        -- One recipe: a one-entry craft list.
+        Compute = function(recipeID, count)
+            return core.ComputeList(src, { { recipeID = recipeID, count = count } })
+        end,
+        ComputeList = function(entries) return core.ComputeList(src, entries) end,
     }
 end
 
@@ -71,8 +82,7 @@ describe("Materials Compute", function()
         assert.is_nil(RowOf(result, BOLT))
         assert.equals(1, #result.steps)
         assert.same({ id = BOLT, crafts = 3, yield = 2 }, result.steps[1])
-        assert.equals("Recipe 1", result.name)
-        assert.equals(1, result.count)
+        assert.same({ recipeID = 1, name = "Recipe 1", count = 1 }, result.entries[1])
     end)
 
     it("scales by the craft count", function()
@@ -261,7 +271,7 @@ describe("Materials Compute", function()
 
     it("falls back to recipe <id> when the recipe name can't be read", function()
         local t = Setup({ recipes = {}, top = { { 61, 1 } }, recipeName = function() end })
-        assert.equals("recipe 1", t.Compute(1, 1).name)
+        assert.equals("recipe 1", t.Compute(1, 1).entries[1].name)
     end)
 
     it("flags varies when a used recipe has a variable yield", function()
@@ -271,5 +281,165 @@ describe("Materials Compute", function()
         })
         assert.is_true(t.Compute(1, 1).varies)
         assert.is_false(BoltSetup().Compute(1, 1).varies)
+    end)
+end)
+
+describe("Materials ComputeList", function()
+    -- Recipe 1 needs 5 bolts, recipe 3 needs 1 bolt and 4 dust; bolts are made 2 per craft from 3 thread
+    -- by recipe 2 (BoltRecipes), so recipe 3 is not the bolt recipe itself.
+    local DUST = 30
+    local function ListSetup(extra)
+        local opts = {
+            recipes = BoltRecipes(),
+            reagents = { [1] = { { BOLT, 5 } }, [3] = { { BOLT, 1 }, { DUST, 4 } } },
+        }
+        for k, v in pairs(extra or {}) do opts[k] = v end
+        return Setup(opts)
+    end
+
+    it("sums the raw mats of every entry", function()
+        local t = ListSetup({ recipes = {} })
+        local result = t.ComputeList({ { recipeID = 1, count = 2 }, { recipeID = 3, count = 3 } })
+        assert.equals(13, RowOf(result, BOLT).need) -- 5 x 2 + 1 x 3
+        assert.equals(12, RowOf(result, DUST).need)
+        assert.equals(2, #result.raw)
+        assert.equals(2, #result.entries)
+        assert.same({ recipeID = 1, name = "Recipe 1", count = 2 }, result.entries[1])
+        assert.same({ recipeID = 3, name = "Recipe 3", count = 3 }, result.entries[2])
+    end)
+
+    it("uses an owned intermediate's bag stock once across entries", function()
+        local t = ListSetup({ owned = { [BOLT] = 5 } })
+        local result = t.ComputeList({ { recipeID = 1, count = 1 }, { recipeID = 3, count = 2 } })
+        local bolt = RowOf(result, BOLT)
+        assert.equals(5, bolt.need) -- all 5 go to recipe 1; recipe 3's 2 bolts are crafted
+        assert.equals(0, bolt.short)
+        assert.equals(1, StepOf(result, BOLT).crafts)
+        assert.equals(3, RowOf(result, THREAD).need)
+    end)
+
+    it("merges the craft steps of a shared intermediate into one step", function()
+        local t = ListSetup()
+        local result = t.ComputeList({ { recipeID = 1, count = 1 }, { recipeID = 3, count = 1 } })
+        local bolts = 0
+        for _, step in ipairs(result.steps) do if step.id == BOLT then bolts = bolts + 1 end end
+        assert.equals(1, bolts)
+        -- ceil(5/2) + ceil(1/2) = 3 + 1 crafts -> 12 thread
+        assert.equals(4, StepOf(result, BOLT).crafts)
+        assert.equals(12, RowOf(result, THREAD).need)
+    end)
+
+    it("uses the entry's saved name over the recipe name", function()
+        local t = ListSetup()
+        local result = t.ComputeList({ { recipeID = 1, count = 1, name = "Saved" } })
+        assert.equals("Saved", result.entries[1].name)
+    end)
+
+    it("skips an entry whose reagents can't be read", function()
+        local t = ListSetup()
+        local result = t.ComputeList({ { recipeID = 999, count = 4 }, { recipeID = 3, count = 1 } })
+        assert.equals(1, #result.entries)
+        assert.equals(3, result.entries[1].recipeID)
+        assert.equals(4, RowOf(result, DUST).need)
+    end)
+
+    it("returns nil when no entry can be read", function()
+        local t = ListSetup()
+        assert.is_nil(t.ComputeList({ { recipeID = 998, count = 1 }, { recipeID = 999, count = 1 } }))
+        assert.is_nil(t.ComputeList({}))
+    end)
+
+    it("moves the self-reference guard to each entry in turn", function()
+        -- Recipe 2 makes TOP; recipe 1 needs a TOP. Listed after recipe 2, recipe 1 still crafts its TOP.
+        local t = Setup({
+            recipes = { [TOP] = Entry(2, 1, { { id = THREAD, qty = 2 } }) },
+            reagents = { [1] = { { TOP, 1 } }, [2] = { { THREAD, 2 } } },
+        })
+        local result = t.ComputeList({ { recipeID = 2, count = 1 }, { recipeID = 1, count = 1 } })
+        assert.is_nil(RowOf(result, TOP))
+        assert.equals(4, RowOf(result, THREAD).need)
+        assert.equals(1, StepOf(result, TOP).crafts)
+    end)
+end)
+
+describe("Materials craft list helpers", function()
+    local core
+    before_each(function()
+        local addon = {}
+        assert(loadfile("MaterialsCore.lua"))("EspiUtils", addon)
+        core = addon.MaterialsCore
+    end)
+
+    describe("ClampCount", function()
+        it("rounds down to a whole number", function()
+            assert.equals(5, core.ClampCount(5.7))
+        end)
+
+        it("raises anything below 1 to 1", function()
+            assert.equals(1, core.ClampCount(0))
+            assert.equals(1, core.ClampCount(-3))
+            assert.equals(1, core.ClampCount(0.5))
+        end)
+
+        it("caps at MAX_COUNT, infinity included", function()
+            assert.equals(9999, core.MAX_COUNT)
+            assert.equals(core.MAX_COUNT, core.ClampCount(core.MAX_COUNT + 1))
+            assert.equals(core.MAX_COUNT, core.ClampCount(math.huge))
+        end)
+    end)
+
+    describe("AddEntry", function()
+        it("appends a new entry with its name and clamped count", function()
+            local list = {}
+            local entry = core.AddEntry(list, 7, 2.9, "Bolt")
+            assert.same({ { recipeID = 7, count = 2, name = "Bolt" } }, list)
+            assert.equals(list[1], entry)
+        end)
+
+        it("adds to an existing entry and keeps its first name", function()
+            local list = { { recipeID = 7, count = 2, name = "Bolt" } }
+            local entry = core.AddEntry(list, 7, 3, "Other")
+            assert.equals(1, #list)
+            assert.same({ recipeID = 7, count = 5, name = "Bolt" }, entry)
+        end)
+
+        it("caps the summed count at MAX_COUNT", function()
+            local list = { { recipeID = 7, count = core.MAX_COUNT - 1 } }
+            assert.equals(core.MAX_COUNT, core.AddEntry(list, 7, 5).count)
+        end)
+    end)
+
+    describe("SanitizeList", function()
+        it("drops entries that aren't tables or lack a numeric recipeID", function()
+            local clean = core.SanitizeList({ "junk", { recipeID = "7" }, { count = 2 }, { recipeID = 8, count = 1 } })
+            assert.same({ { recipeID = 8, count = 1 } }, clean)
+        end)
+
+        it("merges repeats of a recipe in first-seen order", function()
+            local clean = core.SanitizeList({
+                { recipeID = 8, count = 1, name = "First" },
+                { recipeID = 9, count = 4 },
+                { recipeID = 8, count = 2, name = "Second" },
+            })
+            assert.same({ { recipeID = 8, count = 3, name = "First" }, { recipeID = 9, count = 4 } }, clean)
+        end)
+
+        it("defaults a missing or unreadable count to 1 and reads numeric strings", function()
+            local clean = core.SanitizeList({ { recipeID = 1 }, { recipeID = 2, count = "x" }, { recipeID = 3, count = "3" } })
+            assert.equals(1, clean[1].count)
+            assert.equals(1, clean[2].count)
+            assert.equals(3, clean[3].count)
+        end)
+
+        it("drops a name that isn't a string", function()
+            assert.is_nil(core.SanitizeList({ { recipeID = 1, count = 1, name = 42 } })[1].name)
+        end)
+
+        it("returns a new table and leaves the input alone", function()
+            local saved = { { recipeID = 1, count = 0 } }
+            local clean = core.SanitizeList(saved)
+            assert.are_not.equal(saved, clean)
+            assert.equals(0, saved[1].count)
+        end)
     end)
 end)

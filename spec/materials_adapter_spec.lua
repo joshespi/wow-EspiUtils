@@ -1,12 +1,13 @@
 -- Specs for the WoW-facing side of Materials.lua: how BuildSource builds the src table for
--- MaterialsCore from the live API. Run with: busted spec/materials_adapter_spec.lua
+-- MaterialsCore from the live API, the saved craft list on load, and the chat commands that
+-- work without a selected recipe. Run with: busted spec/materials_adapter_spec.lua
 -- The WoW APIs are stubbed; the owned, itemName, reagents, recipeName and profession members
 -- of the src table returned by Materials.BuildSource are called directly.
 
 local helpers = require("helpers")
 
 local GLOBALS = { "C_TradeSkillUI", "C_Item", "C_Timer", "CreateFrame", "Enum", "ProfessionsFrame",
-    "InCombatLockdown" }
+    "InCombatLockdown", "wipe" }
 
 local MODIFYING, FINISHING, BASIC = 2, 3, 1
 local BOLT, THREAD, DUST = 10, 20, 30
@@ -26,6 +27,10 @@ local function Setup(opts)
     _G.ProfessionsFrame = nil
     _G.InCombatLockdown = function() return false end
     _G.C_Timer = { After = function() end }
+    _G.wipe = function(t)
+        for k in pairs(t) do t[k] = nil end
+        return t
+    end
     _G.C_Item = {
         GetItemNameByID = function(id) return names[id] end,
         RequestLoadItemDataByID = function(id) seen.requested[#seen.requested + 1] = id end,
@@ -211,6 +216,58 @@ describe("Materials adapter", function()
                 profession = function() return nil end,
             })
             assert.is_nil(Src(addon).profession)
+        end)
+    end)
+
+    describe("craft list", function()
+        it("sanitizes the saved list on load", function()
+            local _, settings = Run({ settings = { list = {
+                { recipeID = 1, count = 2.5, name = "Saved" }, "junk", { recipeID = 1, count = 1 },
+            } } })
+            assert.same({ { recipeID = 1, count = 3, name = "Saved" } }, settings.materials.list)
+        end)
+
+        it("starts an empty list when none is saved", function()
+            local _, settings = Run()
+            assert.same({}, settings.materials.list)
+        end)
+
+        it("mats list says when the list is empty", function()
+            local addon = Run()
+            addon.HandleMaterialsCommand("list", "")
+            assert.equals("the craft list is empty; select a recipe and use /espiutils mats add [count].",
+                addon.messages[1])
+        end)
+
+        it("mats list prints the combined breakdown", function()
+            local addon = Run({
+                slots = { Slot(DUST, 4, BASIC) }, names = { [DUST] = "Dust" }, counts = { [DUST] = 1 },
+                settings = { list = { { recipeID = 1, count = 2, name = "Saved" } } },
+            })
+            addon.HandleMaterialsCommand("list", "")
+            assert.same({ "Craft list:", "  Dust: need 8, have 1, short 7", "  Craft 2 x Saved" }, addon.messages)
+        end)
+
+        it("mats list says when no entry can be read", function()
+            local addon = Run({ noSchematic = true, settings = { list = { { recipeID = 1, count = 1 } } } })
+            addon.HandleMaterialsCommand("list", "")
+            assert.same({ "no reagents found for the craft list." }, addon.messages)
+        end)
+
+        it("mats clear empties the saved list in place", function()
+            local addon, settings = Run({ settings = { list = { { recipeID = 1, count = 1 } } } })
+            local list = settings.materials.list
+            addon.HandleMaterialsCommand("clear", "")
+            assert.equals(list, settings.materials.list)
+            assert.same({}, list)
+            assert.same({ "craft list cleared." }, addon.messages)
+        end)
+
+        it("mats status counts the craft list", function()
+            local addon = Run({ settings = { list = { { recipeID = 1, count = 1 }, { recipeID = 2, count = 1 } } } })
+            addon.OnOff = function(on) return on and "on" or "off" end -- from EspiUtils.lua, not loaded here
+            addon.HandleMaterialsCommand("status", "")
+            assert.truthy(addon.messages[1]:find("0 recipes known, 2 on the craft list.", 1, true))
         end)
     end)
 end)

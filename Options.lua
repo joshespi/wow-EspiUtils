@@ -572,7 +572,7 @@ local function BuildMaterials(panel)
         { "useIntermediates", "Use intermediates I already have", "Owned intermediates (bolts, powder) reduce the raw totals and show as their own rows." },
         { "expandOthers", "Expand other professions' recipes", "Break down reagents crafted by another profession once you've opened it." },
     })
-    AddNote(panel, "/espiutils mats [count] prints the breakdown to chat.")
+    AddNote(panel, "/espiutils mats [count] prints the breakdown to chat; mats add [count], list and clear manage the craft list.")
     AddDefaults(panel, mats.ResetDefaults)
 end
 

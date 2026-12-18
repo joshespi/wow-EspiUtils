@@ -1,0 +1,506 @@
+# Espi Utils behavior spec
+
+Developer-facing spec of what the addon does today. The README stays the player-facing source of truth; this file is precise about rules, defaults, ranges and edge cases. Where README or CHANGELOG disagree with the code, the code wins and this file follows the code.
+
+Layout: shared rules, saved data, client support, one section per module, out of scope.
+
+Entry points:
+
+- `/espiutils <word> ...` (alias `/espi`), dispatched from one command table in `EspiUtils.lua`. No or unknown word prints the help (one line per command).
+- `/espiutils <word> options` (or `config`) opens that module's settings page. `/espiutils options|config|settings` opens the main page.
+- Standalone aliases: `/bagrules` `/brules` (bags), `/keepbags` `/kbo` (keep), `/momacro` `/mouseovermacros` (mouseover).
+- Settings window (`Options.lua`): a main page plus one subpage per module, built the first time a page is opened. Uses the `Settings` canvas API, else `InterfaceOptions_AddCategory`.
+- Minimap button and (retail) addon compartment entry, both open the settings.
+
+Module word aliases: `bags`/`bag`, `quests`/`quest`, `mats`/`materials`, `keep`/`keepbags`, `mouseover`/`mo`, `boosh`/`bewsh`.
+
+Files (TOC order): Util, Reminder, Banner, Food, TimedReminders, ClassBuffs, BagRules, KeepBagsOpen, QuestSort, MaterialsCore, Materials, Bewsh, MouseoverMacros, Options, MinimapButton, EspiUtils.
+
+## Shared rules
+
+### Failure isolation
+
+Each module's init runs under `xpcall`. A failing module prints "<Title> failed to start. See the error above." and the rest of the addon still loads.
+
+### Banner (`Banner.lua`)
+
+All alerts (Boosh, posture, water, stand up, Well Fed, rebuff) appear in one banner frame and share one queue.
+
+- Queue is keyed. Pushing a key already queued or showing replaces it and restarts it.
+- One alert on screen at a time. Redraws are debounced to the next frame; combat start hides the banner immediately.
+- Two kinds of alert:
+  - Timed: has a `duration`. Leaves on its own, or on click. Boosh (6 s) and posture/water/stand up (8 s).
+  - Persistent: no `duration`. Well Fed and rebuff. Stays until its producer dismisses it.
+- Priority: timed alerts first (the one showing, then oldest first), then the persistent alert already showing, then the oldest persistent one. A persistent alert gives way to any timed alert that may show, and returns afterwards.
+- Alerts only show when allowed (see Visibility). An alert that is not allowed waits in the queue.
+- Wait limit: a timed alert that has never started and is not `hold` is dropped after 60 s of waiting (`MAX_WAIT`). Boosh is not `hold`, so it can be dropped. Posture, water and stand up are `hold`, so they wait as long as it takes.
+- A timed alert interrupted mid-display (combat) pauses its timer and resumes with the time it had left. It does not re-fire `onShow`.
+- Clicks (not in move mode): left-click dismisses a timed alert; right-click also runs its `onRightClick` (snooze for the timed reminders). Persistent alerts ignore the mouse.
+- Boosh has a tooltip with the story.
+- Frame strata MEDIUM (under the world map), clamped to the screen, 0.25 s fade-in. Size 300x54.
+
+Note on terms: "timed" has two meanings in code. `alert.duration` makes an alert leave on its own (Boosh and the three reminders). `alert.timed = true` additionally applies the AFK and instance rules (only posture, water, stand up).
+
+### Visibility
+
+`Banner.CanShow()` is true only when all hold:
+
+- Not in combat (tracked from `PLAYER_REGEN_DISABLED`, which fires before `InCombatLockdown()` is true).
+- Not dead or a ghost.
+- No cinematic or movie playing (`CINEMATIC_START`/`PLAY_MOVIE` until `CINEMATIC_STOP`/`STOP_MOVIE`/`PLAYER_ENTERING_WORLD`).
+- Not mounted, when "Hide while mounted" is on.
+- Not in a battleground or arena, when "Hide in battlegrounds and arenas" is on.
+
+`Banner.CanShow(true)` (the posture, water and stand up reminders) additionally needs:
+
+- Not AFK.
+- Not in an instance, when "Hide posture, water and stand up reminders in instances" is on. Well Fed, rebuff and Boosh are not affected by this option.
+
+Previews (`/espiutils ... test`, Preview buttons, `Banner.Test`) ignore the hide options but still wait for alive, out of combat and no cinematic (`false` returned, nothing queued, "Preview available while alive and out of combat." printed). AFK and instance rules are ignored by previews too.
+
+Well Fed and rebuff add their own rules on top (see their sections), including "hide in rested areas".
+
+### General settings (`EspiUtilsAccountDB.general`)
+
+| Name | Default | Type | Effect |
+|---|---|---|---|
+| `sound` | false | boolean | Plays `SOUNDKIT.RAID_WARNING` (ID 8959 fallback) whenever a different alert comes on screen, including a persistent alert returning after a timed one. Countdown text ticks never replay it. |
+| `hideMounted` | false | boolean | Hides all alerts while mounted. Mount events are ignored unless this is on. |
+| `hidePvP` | false | boolean | Hides all alerts in battlegrounds and arenas. |
+| `timedHideInstances` | false | boolean | Hides posture, water and stand up in instances. |
+
+Non-boolean saved values fall back to the default. Settings page "Reset all" also resets the banner position and size. Settings page has "Test sound" and "Test banner" (three sample alerts, 3 s each, shown in order).
+
+### Move mode
+
+`/espiutils move` toggles move mode, `/espiutils move reset` restores the default. Anything else prints usage.
+
+- Refused in combat and while dead.
+- Unlocked: banner shows "Alerts / Drag to move. Scroll to resize." and takes the mouse. Drag moves, mouse wheel resizes, right-click or `/espiutils move` again locks.
+- Combat start or death locks it.
+- Scale range 0.5 to 2, step 0.1 per wheel tick, stored rounded to 2 decimals.
+- Position is the banner center's offset from the screen center in UIParent units (`x`, `y`). Default (no saved position): anchored `TOP` of UIParent, 0, -42, scale 1.
+- Saved account-wide (`EspiUtilsAccountDB.banner`). Reset wipes the table.
+
+### Reminder commands (Food, Rebuff, timed)
+
+Shared handler. `on`/`off` set enabled and say so. The value word (`lead` or `interval`) sets the number. `test` previews. No word or `status` prints enabled state and detail. Anything else prints usage. A bad number prints the range message and changes nothing. All values must be whole numbers.
+
+### Toggle commands (Keep, Quest sort)
+
+No argument toggles. `on`, `off`, `status` as named.
+
+### Utilities other modules rely on
+
+- `AfterCombat(key, fn)`: runs now out of combat, else once at `PLAYER_REGEN_ENABLED`; the same key queued twice keeps the later fn. Used by Quest sort, Mouseover sync and others.
+- `WhenFrame`: attaches to a Blizzard frame now, or after its owner addon loads. Reports once if the frame never appears.
+- `Debounce`: collapses bursts of events into one call.
+- Aura "secret values": when the client hides aura data (`C_Secrets.ShouldAurasBeSecret`, `issecretvalue`), Food and Rebuff show nothing rather than guess.
+
+## Saved data
+
+Stored format. Changes to key names, shapes or meaning of anything below are one-way doors: players keep their file across versions and downgrades. Add keys, never rename or repurpose them. New saved-data upgrades go on the end of the migration lists.
+
+### Variables
+
+TOC: `SavedVariables: EspiUtilsAccountDB, EspiBagRulesDB, MouseoverMacrosDB`; `SavedVariablesPerCharacter: EspiUtilsDB, KeepBagsOpenDB`. The last three exist only so legacy settings can be read and copied (see Legacy migration). They are never written by the addon.
+
+### `EspiUtilsDB` (per character)
+
+| Key | Contents |
+|---|---|
+| `schema` | number of character migrations that have run |
+| `food` | `{ enabled, hideResting, lead }` |
+| `rebuff` | `{ enabled, hideResting, lead }` |
+| `timedReminders.<posture\|water\|standup>` | `{ enabled, minutes, lastShown }` (`lastShown` is a server time in seconds) |
+| `keep` | `{ enabled, reagent, want, blocked }` |
+| `questSort` | `{ enabled, order }` |
+| `materials` | `{ enabled, showPanel, countBank, useIntermediates, expandOthers, recipes, list }` |
+| `migrated` | `{ keep = true }` once legacy data was copied |
+
+### `EspiUtilsAccountDB` (account-wide)
+
+| Key | Contents |
+|---|---|
+| `schema` | number of account migrations that have run |
+| `general` | the four general settings above |
+| `banner` | `{ x, y, scale }` (all optional) |
+| `minimap` | `{ hide, angle }` |
+| `bewsh` | `{ enabled, guild, party }` (key keeps the code name; players see "Boosh") |
+| `bags` | Bag Rules settings, `order`, `log` (see Bag Rules) |
+| `mouseover` | `{ spells = { <CLASS> = { { name, kind }, ... } } }` |
+| `migrated` | `{ bags = true, mouseover = true }` |
+
+### Schema migrations (`EspiUtils.lua`)
+
+- Each saved table has a `schema` number counting how many migrations have run. Migrations run in order at load, once, before any module init, so inits can assume the current shape.
+- Append only. Never reorder or remove. Each should be safe to run twice (a hand-edited `schema`).
+- A save from a newer version (addon downgraded) keeps its higher `schema` and no migration runs.
+- Character: 1 sets `food.hideResting` true for existing characters (it became default-on); 2 drops the pre-banner food tile position (`x`, `y`); 3 moves Food's top-level `enabled`, `hideResting`, `lead` into `food`.
+- Account: 1 moves the 1.7 to 1.9 `tiles.banner` position to `banner` and drops `tiles`.
+- Going back to a version older than 1.14.0 resets Food's settings to defaults (they moved to `EspiUtilsDB.food`).
+- Bag Rules and Keep Bags Open still read their legacy shapes themselves, because migrated legacy data arrives on a later load than the schema migrations (see below).
+
+### Fallback to defaults (`Util.lua`)
+
+- `ApplyDefaults(db, defaults, opts)` fills keys that are `nil`. Options: `overwrite` resets every key; `typed` also resets any value whose type differs from the default's; `valid = { key = fn }` resets a key whose value fails `fn`.
+- `SubTable(store, key)` returns `store[key]`, replacing a missing or non-table value with `{}`.
+- Applied per module on load, so a corrupt or hand-edited value becomes the default instead of an error:
+
+| Module | Rule |
+|---|---|
+| General, Boosh, Minimap, Materials | `typed`: wrong type becomes default |
+| Food | `lead` must be a whole number 0 to 300 |
+| Rebuff | `lead` must be a whole number 0 to 600 |
+| Timed reminders | `minutes` must be a whole number 1 to 180 |
+| Quest sort | `order` must be `"asc"` or `"desc"` |
+| Banner | `x`/`y` must both be numbers; `scale` must be 0.5 to 2; else removed |
+| Bag Rules | missing keys filled only (no type check). `order` is validated separately; an invalid order is rebuilt (see Bag Rules) |
+| Keep Bags Open | missing keys filled only (no type check) |
+| Mouseover | a spell's `kind` that is not `help` or `harm` becomes `help`; entries are otherwise trusted |
+| Materials list | `list` is rebuilt: entries need a numeric `recipeID`, `count` becomes a whole number 1 to 9999, one entry per recipe (counts of duplicates are summed, capped at 9999), `name` kept only if a string |
+
+Bag Rules, Keep Bags Open and Mouseover do not fully apply the typed rule; this is current behavior, not intent.
+
+### Legacy migration (EspiBagRules, KeepBagsOpen, MouseoverMacros)
+
+- A legacy-replacing module (bags, keep, mouseover) stays off while its old addon is enabled. Its command prints "<Title> is off: disable the old <Addon> addon in the AddOns list and /reload." Its settings page shows an Off note. If its init errors instead, the message says it failed to start.
+- Enabled check: `C_AddOns.DoesAddOnExist` and `GetAddOnEnableState(name, player) > 0`, else `IsAddOnLoaded`. Nothing is created or copied while the old addon is enabled.
+- Copy: when the old addon is disabled, the module table has no real data (`bags`, `keep`: empty table; `mouseover`: no non-empty class list) and the old saved variable (`EspiBagRulesDB`, `KeepBagsOpenDB`, `MouseoverMacrosDB`) is a non-empty table, it is deep-copied in and "<Title>: settings copied from <Addon>." is printed.
+- Retried on every load until the module has real data, then `migrated[key]` is set and the copy never runs again.
+- WoW only loads an old addon's variables while that addon is enabled, so players must log in once with both enabled, then disable the old one and `/reload` (README says this).
+- Storage after migration: bags in `EspiUtilsAccountDB.bags`, mouseover in `EspiUtilsAccountDB.mouseover`, keep in `EspiUtilsDB.keep`.
+
+## Client support
+
+Rule: every module targets both retail 12.x and WoW Forever. TOC Interface versions: 120105, 120100, 120007, 16001. A missing optional API must degrade gracefully: the feature goes quiet or narrower, never errors. The rest of the addon must keep working.
+
+Per module, what happens when an API is missing:
+
+| Module | Required, else feature is inert | Optional, behavior when missing |
+|---|---|---|
+| Banner | none | `IsMounted`, `UnitIsAFK`: those checks are skipped. Visibility events registered under `pcall`, so absent events are skipped |
+| Food | `C_Spell.GetSpellName`, `C_UnitAuras.GetAuraDataBySpellName`: reminder never shows | `UnitOnTaxi`, `IsSwimming`: that quiet rule is skipped. Tooltip API (`C_TooltipInfo.GetBagItem`): any Consumable/Food & Drink item counts as Well Fed food. Item enums fall back to raw IDs (0, 5). `PLAYER_CONTROL_*` events under `pcall` |
+| Rebuff | same two APIs, and a class with tracked buffs; else off and `test` is blocked | `IsPlayerSpell` or `IsSpellKnown` (either); `UnitInRange` (skipped means every member counts as in range); `UNIT_AURA` payload (missing means every event rescans); `C_Spell.GetSpellTexture` (default icon); `IsInRaid`/`IsInGroup` |
+| Timed reminders | `C_Timer` only | `UnitIsAFK` |
+| Boosh | none | `C_ChatInfo.SendChatMessage` else `SendChatMessage`; `C_ChatInfo.InChatMessagingLockdown` (missing means chat is never locked); `LE_PARTY_CATEGORY_INSTANCE` (missing means no instance chat) |
+| Minimap button | none | shown on every client, no compartment needed. Addon compartment entry is retail only (TOC fields) |
+| Bag Rules | `ItemLocation`: `sort`/`preview` say "this client has no ItemLocation API" | `BagItemAutoSortButton` (missing prints "Clean Up button not found, use /espiutils bags sort"); combined-bag APIs (fall back to slot order); `/espiutils bags probe` lists every API it uses that the client lacks |
+| Keep Bags Open | container and bag frame APIs | reagent bag (`Enum.BagIndex.ReagentBag`, nil on Forever: option has no effect); keyring (only tracked where `KEYRING_CONTAINER` and `C_ActionBar.ShouldShowKeyring` say so); `ContainerFrame_AllowedToOpenBags` (missing means always allowed) |
+| Quest sort | a readable quest log: retail `C_QuestLog` set, else the Classic globals, never a mix | tag API (missing means dungeon and raid quests cannot be excluded; Sort says so); `C_QuestLog.GetQuestDifficultyLevel` (missing means raw quest level); quest events under `pcall`; tracker frame (`ObjectiveTrackerFrame`, `WatchFrame` or `QuestWatchFrame`; missing prints a note and the command still works); watch cap constants |
+| Raw Materials | Dragonflight-era `C_TradeSkillUI` (`GetAllRecipeIDs`, `GetRecipeInfo`, `GetRecipeSchematic`, `GetBaseProfessionInfo`): no panel, no indexing, `mats list` prints "the craft list is empty; ..." or, with entries, "no reagents found for the craft list.", other `mats` commands need `ProfessionsFrame` | `Enum.CraftingReagentType` (basic slots typed differently are still read) |
+| Mouseover Macros | macro API | `C_SpellBook` (missing means an empty spellbook: no name correction, no picker list; typed names are used as typed) |
+| Settings window | none | `Settings` API else `InterfaceOptions_AddCategory` |
+
+Classic-specific behavior (Quest sort): quest keys are quest IDs; collapsed quest log headers are expanded for the duration of one operation, then collapsed again, even on error.
+
+## Food reminder (`Food.lua`)
+
+Purpose: warn when Well Fed is missing or about to expire, only if the bags hold food that gives it.
+
+Settings (`EspiUtilsDB.food`):
+
+| Name | Default | Range/type | Effect |
+|---|---|---|---|
+| `enabled` | true | boolean | master switch |
+| `hideResting` | true | boolean | hide while in a rested area |
+| `lead` | 60 | whole seconds 0 to 300 | warn this long before expiry; 0 means missing-buff reminders only, no countdown |
+
+Commands: `/espiutils food [on | off | status | lead <seconds> | test]`. `lead` outside 0 to 300 or non-whole prints "Enter a whole number from 0 to 300. Use 0 for missing-buff reminders only." `status` prints "Expiry warning: N seconds." or "off".
+
+Shows (persistent alert, title "Well Fed"):
+
+- Buff missing: "Food buff missing", rechecked every second while due.
+- Buff has `0 < remaining <= lead`: "Expires in m:ss", counting down in place (text edit, no re-push, no sound replay).
+- An expired buff (remaining <= 0) counts as missing.
+- Buff matched by localized name of spell 19705, so every Well Fed version counts.
+
+Stays quiet when:
+
+- The Banner cannot show (combat, dead, cinematic, mounted/PvP hide options).
+- Disabled, or `hideResting` and the player is resting.
+- On a flight path (`UnitOnTaxi`).
+- Swimming (`IsSwimming`) and the reminder is due. Not due and swimming has no effect. It rechecks every second and returns once out of the water if still due.
+- Auras are secret, or the buff has a secret expiration, or the Well Fed spell name has not loaded yet.
+- No food in the bags that can give Well Fed. Only items of class Consumable, subclass Food & Drink whose tooltip mentions the localized Well Fed name qualify; plain food and water do not. An item whose tooltip has not loaded is skipped and rechecked next time; only certain answers are cached. Per-item answers are cached for the session. A buff with no expiration time counts as active.
+- The buff is active with more than `lead` seconds left.
+
+Events: bag changes rescan only if the food last found moved or is gone. `UNIT_AURA` (player) is registered only while enabled and out of combat. Restriction changes hide, then re-evaluate next frame.
+
+`test` shows a 5 s preview, then the real state takes over.
+
+## Class rebuff reminder (`ClassBuffs.lua`)
+
+Purpose: warn when a buff the class maintains is missing or about to expire.
+
+Settings (`EspiUtilsDB.rebuff`):
+
+| Name | Default | Range/type | Effect |
+|---|---|---|---|
+| `enabled` | true | boolean | master switch |
+| `hideResting` | true | boolean | hide while in a rested area |
+| `lead` | 120 | whole seconds 0 to 600 | warn this long before expiry; 0 means missing only |
+
+Commands: `/espiutils rebuff [on | off | status | lead <seconds> | test]`. `status` adds "No buffs are tracked for this class." for other classes. `test` is blocked (with ", for classes with tracked buffs" note) for those classes.
+
+Tracked buffs by class (a buff counts only for spells the player knows; names are matched by localized name, so every rank counts):
+
+| Class | Buffs | Target |
+|---|---|---|
+| Priest | Power Word: Fortitude / Prayer of Fortitude; Inner Fire | group; self |
+| Mage | Arcane Intellect / Arcane Brilliance (mana users only); Frost Armor, Ice Armor, Mage Armor (any one) | group; self |
+| Druid | Mark of the Wild / Gift of the Wild; Thorns | group; self |
+| Warrior | Battle Shout | self |
+| Paladin | Blessings of Might, Wisdom, Kings, Salvation, Sanctuary (and Greater versions) | group, "mine" |
+
+Other classes track nothing; the module stays off for them.
+
+Rules:
+
+- "group": the player plus group members who are reachable: connected, alive, visible, and within `UnitInRange` when the client can say. Raid up to 40, party up to 4. Unreachable members are not scanned and their cache is dropped.
+- A missing group or self buff reports "<Buff> missing" (plus " on <name>" for another member, omitted if the name is secret). The first missing buff found wins.
+- Otherwise the buff with the least time left within `lead` reports "<Buff> expires in m:ss", with the spell's icon.
+- "mine" (Paladin): only auras the player cast are watched, and only an expiring one is reported. A blessing that is gone is never reported.
+- An entry whose spells the player does not know has nothing to scan.
+- Buffs with no expiration never expire in this logic (treated as present).
+- Hidden in combat, while dead and by the same banner rules as Well Fed; hidden in rested areas unless `hideResting` is off.
+- Aura events are tracked per unit and only while enabled and out of combat (party/solo: player and party units; raid: the global event filtered to group members). A payload that cannot touch a tracked buff is ignored.
+
+## Timed reminders (`TimedReminders.lua`)
+
+Purpose: posture, water and stand up nudges on an interval.
+
+| Reminder | Banner title | Text | Default interval |
+|---|---|---|---|
+| `posture` | Posture check | Sit tall and relax your shoulders. | 40 min |
+| `water` | Drink water | Take a sip of water. | 25 min |
+| `standup` | Stand up | Stand up and stretch your legs. | 60 min |
+
+Settings (`EspiUtilsDB.timedReminders.<command>`): `enabled` true; `minutes` whole number 1 to 180; `lastShown` (server time, set by the addon).
+
+Commands: `/espiutils <posture|water|standup> [on | off | status | interval <minutes> | test]`. Bad interval prints "Enter a whole number from 1 to 180 minutes." `status` prints "Interval: N min."
+
+Behavior:
+
+- Alert is timed (8 s), `timed` and `hold` (see Banner): waits for alive, out of combat, not AFK, no cinematic, and instance/PvP/mounted hide options. Does not expire while waiting.
+- When the interval elapses the alert is pushed and the interval restarts as a fallback. When the alert actually appears on screen the interval restarts from then and `lastShown` is saved.
+- On login, the interval resumes from `lastShown`: due time is `lastShown + minutes*60 - now`, minimum 0. Without a valid `lastShown`, or after enable or interval change, the interval starts over from now.
+- Stagger: a due time is pushed back until no other reminder is due within 120 s, so reminders do not pile up.
+- Left-click dismisses. Right-click dismisses and delays the next reminder to 5 minutes from now (staggering may add more). Snooze only applies while enabled.
+- Disabling a reminder dismisses its alert and cancels its interval. Enabling or changing the interval restarts it.
+- `test` previews through the banner (ignores AFK and instance rules) and leaves the interval alone.
+- Reset (settings page) restores `enabled` true and the default minutes for all three.
+
+## Boosh level-up alert (`Bewsh.lua`)
+
+Purpose: on `PLAYER_LEVEL_UP`, show a "Boosh!" alert and optionally post `boosh (<level>)` to chat. Code name Bewsh; players see "Boosh". Identifiers, banner key `bewsh` and the saved table name keep the old name.
+
+Settings (`EspiUtilsAccountDB.bewsh`, account-wide):
+
+| Name | Default | Type | Effect |
+|---|---|---|---|
+| `enabled` | true | boolean | show the alert and post |
+| `guild` | false | boolean | post to guild chat (needs a guild) |
+| `party` | false | boolean | post to party or raid, or instance chat |
+
+Commands: `/espiutils boosh [on | off | status | guild | party | test | story [say | party | guild]]` (alias `bewsh`). `guild` and `party` toggle. No word or `status` prints the state.
+
+Behavior:
+
+- Alert: title "Boosh!", text "You booshed! Level N." (6 s, normal visibility rules; dropped if blocked for over 60 s).
+- Group channel: home party/raid (`RAID` if in a raid, else `PARTY`), else `INSTANCE_CHAT` if in an instance-category group, else none.
+- Chat lockdown (`InChatMessagingLockdown`): posts are queued and sent at `PLAYER_REGEN_ENABLED`. On flush, channels no longer open are skipped. If chat is still locked, deferred posts are dropped with a message.
+- A failed send prints "couldn't post to <channel>."
+- Turning it off clears pending posts and dismisses the alert. Reset restores defaults and does the same.
+- `test` previews the alert for the current level; blocked in combat or dead.
+- `story` prints the story; `story say` sends it as one message; `story party|guild` sends one sentence per message (a sentence must end with `.`, `!` or `?`). Prints a reason when no group, no guild, or chat is locked.
+
+## Bag Rules (`BagRules.lua`)
+
+Purpose: custom bag sort behind the Clean Up button, with orderable groups.
+
+Settings (`EspiUtilsAccountDB.bags`):
+
+| Name | Default | Effect |
+|---|---|---|
+| `enabled` | true | the Clean Up button uses this sort (off: Blizzard's) |
+| `depositReagents` | false | Clean Up with the bank open first deposits crafting reagents, then sorts |
+| `hearthFirst` | false | group the standard Hearthstone separately (key name kept for saved settings) |
+| `camping` | true | camping items get their own group |
+| `tools` | true | profession and rogue tools get their own group |
+| `setGear` | true | equipment-set gear grouped together |
+| `toyGear` | true | use-effect gear sorts like a toy |
+| `heirloom` | true | heirlooms own group |
+| `conjured` | true | conjured items own group |
+| `splitBound` | true | bound gear separate from tradeable gear |
+| `junk` | true | grey items own group |
+| `questItems` | true | quest items own group; off sorts them in Other |
+| `debug` | false | per-pass detail in chat and the log |
+| `order` | see below | `{ top = {ids}, bottom = {ids} }` |
+| `log` | `{}` | run history |
+
+Groups and IDs (saved orders store these numbers; new groups take the next number): 1 Hearthstone, 2 Camping, 3 Tools, 4 Equipment Sets, 5 Use-Effect Gear, 6 Heirlooms, 7 Other, 8 Tradeable Gear, 9 Conjured, 10 Junk, 11 Bound Gear, 12 Quest Items. Other and Tradeable Gear have no on/off switch.
+
+Default order: Bottom = Conjured, Junk, Bound Gear (9, 10, 11); Top = the rest in ID order. Top starts in the first slot of the general bags, Bottom ends in the last, empty slots between.
+
+Order validation at load: valid only if both sides are tables without holes or stray keys, every entry is a known, unique group number. Groups missing from a valid order (added in a later version) are appended to Top. An invalid order is replaced by the default (unpinned layout only if the old `pinBound` was `false`). Obsolete `pinBound` and `questToJunk` are removed; `questToJunk` placed Quest Items right after Junk when it was on, Junk was on, and the order was invalid or Quest Items was new.
+
+Commands: `/espiutils bags [sort | stop | preview | on | off | quest | hearth | camping | tools | sets | toys | heirloom | conjured | bound | junk | log | debug | probe | help]`.
+
+- `sort` sorts now (opens combined bags if closed); `stop` cancels; `preview` prints counts per group in order, moves nothing.
+- `on`/`off` set `enabled`. Group words toggle that group's setting and say so. `debug` toggles. `log` prints the last 15 lines. `probe` lists missing client APIs. `help`/unknown word prints state plus help.
+- Shift-click Clean Up always runs Blizzard's sort; the button tooltip says so while enabled.
+
+Sort rules:
+
+- Refused in combat, with an item on the cursor, with no ItemLocation API, with no bags to sort, or while already sorting. Combat starting mid-sort stops it.
+- General bags sort as one region in display order. The reagent bag and profession bags sort within themselves. Bags set to "Ignore this bag" are left alone.
+- Partial stacks are merged. Items in general bags move into free slots of reagent/profession bags they fit.
+- Engine: one step per 0.05 s; waits up to 3 s for item locks; at most 60 passes.
+- Log lines persist in the account DB: kept to the last 200, trimmed in batches once past 250. Written to disk on `/reload` or logout.
+
+## Keep Bags Open (`KeepBagsOpen.lua`)
+
+Purpose: reopen bags that the game closed (vendor, mail, Escape closing another window). Bags the player closes stay closed.
+
+Settings (`EspiUtilsDB.keep`):
+
+| Name | Default | Effect |
+|---|---|---|
+| `enabled` | true | master switch |
+| `reagent` | true | include the reagent bag (no effect where there is none) |
+| `want` | `{}` | bag IDs to keep open, saved as the player opens and closes bags |
+| `blocked` | `{}` | newest first, max 10 entries of actions the game blocked, for bug reports |
+
+Commands: `/espiutils keep [on | off | status | blocked | blocked clear]`. No argument toggles. Turning on makes whatever bags are open the wanted set; if none are open it keeps the saved set, and with no saved set says "on. No bags are open; open the ones you want kept." `status` prints the count.
+
+Behavior:
+
+- Post-hooks only; never replaces `CloseAllBags` or `CloseAllWindows` (that would taint Escape and block `HideUIPanel` in combat).
+- A toggle made by the player is recorded next frame; closes seen in the same batch from the game are not recorded.
+- Never reopens in combat: missing wanted bags are held and reopened at `PLAYER_REGEN_ENABLED`. A toggle made meanwhile does not drop them.
+- When the game is not allowing bags (center panels, hidden UI, cinematics) it waits for an unblock signal (panel hidden, windows closed, UI shown); falls back to a 0.5 s poll, at most 10 retries.
+- Turning `reagent` off stops wanting the reagent bag without opening or closing it.
+- The "disable this addon?" popup for a blocked `RunBinding()` is suppressed after a reopen but the block is still saved for `blocked`. Any other block shows the popup.
+
+## Quest Tracker sorting (`QuestSort.lua`)
+
+Purpose: order the quest tracker by quest level. Uses the scaled level that sets the quest's colour where the client scales quests, else the quest's level.
+
+Settings (`EspiUtilsDB.questSort`):
+
+| Name | Default | Range/type | Effect |
+|---|---|---|---|
+| `enabled` | false | boolean | automatic sorting |
+| `order` | `"asc"` | `"asc"` or `"desc"` | `asc` lowest level at the top, `desc` highest |
+
+Commands: `/espiutils quests [on | off | status | sort | keepeasy | order [low | high]]`. No argument toggles sorting. `order` alone flips direction; `low` is `asc`, `high` is `desc`. Changing order while off says sorting is off.
+
+Behavior:
+
+- Automatic sort: only while enabled; runs after `QUEST_ACCEPTED`, `QUEST_WATCH_LIST_CHANGED`, `PLAYER_ENTERING_WORLD` (events registered only while enabled). Debounced. It reorders the quests already tracked and never adds or removes any. Turning sorting off leaves the current order.
+- Ties sort by title, then quest ID.
+- Automatic sort waits for the end of combat. `sort` and `keepeasy` and the buttons print "can't change the tracker in combat." and do nothing.
+- Loop guard: after 3 consecutive passes that changed the order, sorting pauses ("the game keeps changing the tracker order back") until sorting is toggled, the order changes, or `sort` runs.
+- `sort` (left-click Sort): tracks every quest in the log except dungeon and raid quests (tags Dungeon, Heroic, Raid, Raid10, Raid25), sorted once in the chosen direction, even with auto sort off. Without a tag API nothing can be excluded and it says so.
+- `keepeasy` (right-click Sort, "Only green quests"): tracks only quests at least 3 levels below the player's level by scaled level (green and grey), dungeon quests included. With none, tracks the 5 lowest-level quests in the log regardless of order direction.
+- The tracker cap (retail constant, else `MAX_WATCHABLE_QUESTS`) is respected after subtracting watches the module never touches (hidden, task, bounty quests, Classic entries without a quest ID). Past the cap the highest levels are dropped. Quests the game refuses to track are skipped and counted in the message. "no room in the tracker" when other watches fill it.
+- "already tracking those quests." when nothing would change.
+- Sort button: 44x20 on the tracker header, tooltip describes both clicks. Attached when the tracker frame exists (out of combat); else prints a note and the commands still work.
+
+## Raw Materials (`Materials.lua`, `MaterialsCore.lua`)
+
+Purpose: panel beside the professions window breaking the selected recipe, or the craft list, down to raw materials.
+
+Settings (`EspiUtilsDB.materials`):
+
+| Name | Default | Effect |
+|---|---|---|
+| `enabled` | true | module on; off hides panel and toggle button, unregisters events |
+| `showPanel` | true | panel shown (toggle button "Mats <" / "Mats >") |
+| `countBank` | true | owned counts include bank and reagent bank |
+| `useIntermediates` | true | owned intermediates reduce raw totals, and still appear as their own rows |
+| `expandOthers` | true | expand reagents crafted by other professions once indexed |
+| `recipes` | `{}` | recipe index: output item ID to `{ recipeID, yield, varies, profession, reagents }` |
+| `list` | `{}` | craft list: `{ { recipeID, count, name }, ... }` |
+
+Recipe index:
+
+- Built while a profession window is open (`TRADE_SKILL_SHOW`/`LIST_UPDATE`, 0.5 s debounce), learned recipes only, saved per character, so other professions resolve after being opened once.
+- Basic reagent slots only; modifying and finishing slots are skipped. Slots with no required quantity are skipped.
+- Yield is `max(1, quantityMin)`; `varies` when max differs from min (a note says "Some yields vary; the minimum is assumed."). Two recipes for one output keep the higher yield.
+
+Breakdown (`MaterialsCore`, pure, no WoW API):
+
+- Expands reagents depth-first to a maximum depth of 6, never into itself (cycle guard) and never back into the entry's own recipe output.
+- Crafts needed = `ceil(need / yield)` per intermediate.
+- With `useIntermediates`, a shared pool of owned intermediates is taken first and used once across the whole list.
+- `expandOthers` off skips recipes from another profession than the open window.
+- Outputs: raw rows `{ id, need, have, short, name }` sorted by shortage descending then name; craft steps; entries. Entries whose reagents cannot be read are left out; nil if none can be read.
+- Panel lines: "Craft N x item" for each intermediate step, then the listed recipes last.
+
+Craft list:
+
+- **Add selected** (or `mats add [count]`) adds the selected recipe at the Create box count (or the given count), or adds that many to an existing entry. Counts are whole numbers 1 to 9999 (fractions round down, larger values and sums cap at 9999); a `mats add` count that isn't a number falls back to the Create box. The recipe name is saved when added.
+- Each entry: -, + and a count box (shift-click -/+ steps 5) and x remove. **Clear** empties.
+- While the list has entries the panel shows one combined breakdown for everything on it and ignores the Create box.
+- With an empty list, the panel follows the Create box count (polled every 0.25 s) and the selected recipe.
+
+Commands: `/espiutils mats [count | add [count] | list | clear | on | off | status | panel]`. `count` or no argument prints the selected recipe's breakdown (needs an open profession window and a selected recipe; count defaults to the Create box, minimum 1). `status` prints on/off, panel state, known recipe count, craft list length. `panel` toggles the panel. An undocumented `debug` prints the selected recipe's reagent slots.
+
+Panel refreshes are debounced and skipped in combat (refreshed at combat end). Panel attaches to `ProfessionsFrame` out of combat, waiting for the addon to load if needed.
+
+## Mouseover Macros (`MouseoverMacros.lua`)
+
+Purpose: keep a character macro `MO <spell>` for each spell in a per-class list.
+
+Data: `EspiUtilsAccountDB.mouseover.spells[<CLASS>] = { { name, kind }, ... }`, kind `help` or `harm`. Shared by every character of a class; macros are per character.
+
+Macro body (exact; also the test for "ours"):
+
+```
+#showtooltip <spell>
+/cast [@mouseover,help,nodead][] <spell>
+```
+
+`harm` uses `[@mouseover,harm,nodead][]`. Falls back to the target.
+
+Commands: `/espiutils mouseover [add | harm | del | list | sync] <spells>`. Spells are comma separated; shift-clicked spell links are accepted. `del` also accepts `remove`. No word prints help.
+
+- `add` friendly, `harm` hostile; adding an existing spell switches its kind. Names match the list case-insensitively.
+- Name matching against the spellbook (castable, non-passive, non-offspec): exact, then unique prefix, then unique substring, then edit distance up to `min(2, floor(len/4))` with a unique best. Corrections are printed. Ambiguous matches use the text as typed with a note. A spell not in the spellbook is saved anyway with a note.
+- Macro names are `MO ` plus the spell, cut at 16 bytes (not inside a multi-byte character). A spell whose truncated name equals another entry's is refused ("macro name same as ... after truncation").
+- Sync (after changes, at `PLAYER_LOGIN`, `sync`): creates, updates and deletes. In combat it waits until combat ends. Deletes only macros named `MO ...` whose body matches the exact generated format and whose spell is no longer in the list (hand-made macros that start with "MO " are left alone). Skips with a note when an account macro already has the name or character macro slots (18) are full. Updates a macro whose body differs.
+- Reports "macros synced: N created, N updated, N removed"; `sync` also says "macros up to date".
+- Settings page: "Pick spells" lists the spellbook with Friendly and Hostile buttons, a text entry (Enter adds friendly), X to remove, and a button to switch kind.
+
+## Minimap button (`MinimapButton.lua`)
+
+Settings (`EspiUtilsAccountDB.minimap`):
+
+| Name | Default | Type | Effect |
+|---|---|---|---|
+| `hide` | false | boolean | hide the button |
+| `angle` | 225 | degrees | position around the minimap edge, counter-clockwise from the right (225: bottom left) |
+
+Commands: `/espiutils minimap [show | hide | reset]`. No option reports "Minimap button: shown/hidden." `reset` restores the angle. Anything else prints usage.
+
+Behavior: left or right click opens settings. Drag around the edge to move. Tooltip: "Click to open the settings." and "Drag to move." No libraries. Shown on every client.
+
+## Out of scope
+
+What the addon deliberately does not do, as far as the code, README and CHANGELOG make evident:
+
+- No reminder in combat, while dead, or during cinematics (previews also wait for these).
+- Food does not remind on a flight path or when the bags hold no food that gives Well Fed. It does not track other consumables.
+- Rebuff does not track classes without an entry in its table, and it reports nothing for a gone Paladin blessing. It never casts for the player.
+- Rebuff and Food show nothing when the client hides aura data.
+- Bag Rules does not sort in combat, does not touch bags marked "Ignore this bag", and never overrides Shift-click Clean Up. It does not delete or sell anything.
+- Keep Bags Open does not replace Blizzard bag-closing functions, and does not open bags in combat.
+- Quest sort does not add or remove tracked quests when automatic (only `sort` and `keepeasy` change what is tracked), and does not change tracker order in combat.
+- Raw Materials does not craft anything, and does not know recipes of a profession you have not opened on this character.
+- Mouseover Macros does not touch macros it did not write, and does not manage account macros.
+- Boosh posts only to guild and group, only the text `boosh (<level>)`, and only when those options are on. Both chat options are off by default.
+- No libraries are used (the minimap button is hand-built).
+- No per-character banner position: layout is account-wide.
+- The README's list of old standalone addons is the only migration source; nothing else is imported.
