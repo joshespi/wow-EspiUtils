@@ -1,7 +1,7 @@
 local _, EspiUtils = ...
 
 -- Food reminder: warns when Well Fed is missing or about to run out, as long as
--- the bags hold food that gives it.
+-- the bags hold food that gives it. Waits while swimming or on a flight path.
 
 local WELL_FED = 19705 -- Well Fed; matched by name, so every food version counts
 local MAX_LEAD = 300
@@ -146,16 +146,18 @@ end
 -- Evaluates the food state for the shared reminder: text, icon (nil: the default) and delay.
 local function Evaluate()
     local state, remaining = GetFoodState()
-    if state == "missing" then
-        return "Food buff missing"
-    end
-    if not remaining then return end
     -- remaining is always > 0 here, so a lead of 0 never shows the countdown.
-    if remaining <= settings.lead then
-        local text, delay = EspiUtils.FormatCountdown(remaining)
-        return "Expires in " .. text, nil, delay
+    local due = state == "missing" or (remaining and remaining <= settings.lead)
+    if not due then
+        return nil, nil, remaining and remaining - settings.lead
     end
-    return nil, nil, remaining - settings.lead
+    -- Can't eat while swimming. Recheck only when the reminder is due.
+    if IsSwimming and IsSwimming() then return nil, nil, 1 end
+    if state == "missing" then
+        return "Food buff missing", nil, 1 -- Check for entering water while the alert is up.
+    end
+    local text, delay = EspiUtils.FormatCountdown(remaining)
+    return "Expires in " .. text, nil, delay
 end
 
 -- Food reminder API, shared by the slash command and the options screen.
