@@ -7,6 +7,7 @@ local _, EspiUtils = ...
 local PAGE_WIDTH = 560
 local DISCORD_URL = "https://discord.gg/6QXzmaSjW"
 local GITHUB_ISSUES_URL = "https://github.com/joshespi/EspiUtils/issues"
+local GITHUB_SPONSORS_URL = "https://github.com/sponsors/joshespi"
 local VENMO_URL = "https://venmo.com/u/Josh-Espinoza-18"
 local BTC_ADDRESS = "bc1q3742790fs0xe93nlcj3e4ta5m0fenykkt5euqq"
 local pages = {}   -- key -> panel
@@ -287,7 +288,9 @@ local function BuildMain(panel)
     AddHeader(panel, "Support the addon")
     AddNote(panel, "Optional. Venmo (click the box, Ctrl+C to copy, paste into your browser):")
     AddCopyBox(panel, VENMO_URL, 300)
-    AddNote(panel, "Or a Bitcoin (BTC) donation address:")
+    AddNote(panel, "GitHub Sponsors:")
+    AddCopyBox(panel, GITHUB_SPONSORS_URL, 300)
+    AddNote(panel, "Bitcoin (BTC) address:")
     AddCopyBox(panel, BTC_ADDRESS, 380)
 end
 
@@ -310,7 +313,7 @@ local function AddBuffControls(panel, api, enableLabel)
 end
 
 local function BuildFood(panel)
-    AddNote(panel, "Shows a reminder when the Well Fed buff is missing or about to run out.")
+    AddNote(panel, "Shows a reminder when the Well Fed buff is missing or about to run out. Waits while swimming or on a flight path.")
     AddBuffControls(panel, EspiUtils.Food, "Enable food reminder")
 end
 

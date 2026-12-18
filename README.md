@@ -8,7 +8,7 @@ This addon replaces the standalone EspiBagRules, KeepBagsOpen and MouseoverMacro
 
 ### Food reminder
 
-Shows a reminder when Well Fed is missing or about to expire. It stays quiet when you carry no food.
+Shows a reminder when Well Fed is missing or about to expire. It stays quiet when you carry no food, while swimming, or on a flight path.
 
 `/espiutils food [on | off | status | lead <seconds> | test]`
 
@@ -92,3 +92,13 @@ When you level up, a "Boosh!" alert tells you that you booshed (hover over it fo
 ## Install
 
 Copy the `EspiUtils` folder into `_retail_/Interface/AddOns/` (or the Forever equivalent).
+
+## Feedback and support
+
+Request a feature or report a bug on [Discord](https://discord.gg/6QXzmaSjW) or through [GitHub Issues](https://github.com/joshespi/EspiUtils/issues).
+
+## Donate
+
+- [Venmo](https://venmo.com/u/Josh-Espinoza-18)
+- [GitHub Sponsors](https://github.com/sponsors/joshespi)
+- Bitcoin (BTC) address `bc1q3742790fs0xe93nlcj3e4ta5m0fenykkt5euqq`

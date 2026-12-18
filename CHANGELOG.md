@@ -1,5 +1,10 @@
 ﻿# Changelog
 
+## 1.17.0
+
+- The Well Fed reminder hides while swimming and returns when you leave the water if the buff is still missing or about to expire.
+- The settings page lists GitHub Sponsors as a way to support the addon.
+
 ## 1.16.0
 
 - New minimap button that opens the settings, so WoW Forever has a button to click too. Drag it around the minimap to move it. Hide it or reset its position on the main settings page or with `/espiutils minimap [show | hide | reset]`; the position and visibility are shared by all characters.
