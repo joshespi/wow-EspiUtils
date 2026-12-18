@@ -14,11 +14,13 @@
 local _, EspiUtils = ...
 
 local MAX_DEPTH = 6
+local MAX_COUNT = 9999 -- the panel's count box holds 4 digits
 
-local function Lookup(id, ctx)
+-- top is the recipe being expanded: its own output stays raw, or it would expand into itself.
+local function Lookup(id, ctx, top)
     local src = ctx.src
     local entry = src.recipes[id]
-    if not entry or entry.recipeID == ctx.topRecipe then return nil end
+    if not entry or entry.recipeID == top then return nil end
     if not src.settings.expandOthers and entry.profession and src.profession and entry.profession ~= src.profession then
         return nil
     end
@@ -35,8 +37,8 @@ local function AddRaw(id, need, ctx)
     ctx.rawNeed[id] = ctx.rawNeed[id] + need
 end
 
-local function Expand(id, need, ctx, path, depth)
-    local entry = depth <= MAX_DEPTH and not path[id] and Lookup(id, ctx)
+local function Expand(id, need, ctx, top, path, depth)
+    local entry = depth <= MAX_DEPTH and not path[id] and Lookup(id, ctx, top)
     if not entry then
         AddRaw(id, need, ctx)
         return
@@ -53,7 +55,7 @@ local function Expand(id, need, ctx, path, depth)
     local crafts = math.ceil(need / entry.yield)
     path[id] = true
     for _, reagent in ipairs(entry.reagents) do
-        Expand(reagent.id, reagent.qty * crafts, ctx, path, depth + 1)
+        Expand(reagent.id, reagent.qty * crafts, ctx, top, path, depth + 1)
     end
     path[id] = nil
     if entry.varies then ctx.varies = true end
@@ -66,20 +68,33 @@ local function Expand(id, need, ctx, path, depth)
     step.crafts = step.crafts + crafts
 end
 
--- Breakdown of `count` crafts of recipeID: { name, count, raw = { {id, need, have, short, name} },
--- steps = { {id, crafts, yield} }, varies }. nil when the recipe can't be read.
-local function Compute(src, recipeID, count)
-    local reagents = src.reagents(recipeID)
-    if not reagents or #reagents == 0 then return nil end
+-- Combined breakdown of a craft list (one entry for a single recipe). entries = { { recipeID, count, name }, ... } (name optional).
+-- One pass shares the bag stock of intermediates and the material rows across every entry.
+-- Returns { entries = { {recipeID, name, count} }, raw = { {id, need, have, short, name} },
+-- steps = { {id, crafts, yield} }, varies }. Entries whose reagents can't be read are left out;
+-- nil when none can be read.
+local function ComputeList(src, entries)
     local ctx = {
-        src = src, topRecipe = recipeID,
+        src = src,
         raw = {}, rawNeed = {}, steps = {}, stepOf = {}, pool = {}, varies = false,
     }
-    for _, reagent in ipairs(reagents) do
-        Expand(reagent.id, reagent.qty * count, ctx, {}, 1)
+    local result = { entries = {}, raw = {}, steps = ctx.steps }
+    for _, entry in ipairs(entries) do
+        local id = entry.recipeID
+        local reagents = src.reagents(id)
+        if reagents and #reagents > 0 then
+            for _, reagent in ipairs(reagents) do
+                Expand(reagent.id, reagent.qty * entry.count, ctx, id, {}, 1)
+            end
+            result.entries[#result.entries + 1] = {
+                recipeID = id,
+                name = entry.name or src.recipeName(id) or ("recipe " .. id),
+                count = entry.count,
+            }
+        end
     end
-    local result = { count = count, raw = {}, steps = ctx.steps, varies = ctx.varies }
-    result.name = src.recipeName(recipeID) or ("recipe " .. recipeID)
+    if #result.entries == 0 then return nil end
+    result.varies = ctx.varies
     for _, id in ipairs(ctx.raw) do
         local need = ctx.rawNeed[id]
         local have = src.owned(id)
@@ -94,7 +109,47 @@ local function Compute(src, recipeID, count)
     return result
 end
 
+-- Craft list ------------------------------------------------------------------------------
+-- The saved list is { { recipeID, count, name }, ... } with one entry per recipe.
+
+-- A count as a whole number from 1 to MAX_COUNT.
+local function ClampCount(n)
+    return math.min(MAX_COUNT, math.max(1, math.floor(n)))
+end
+
+-- Adds count of recipeID to list, or adds count to its entry if it's already listed.
+-- name is kept only on a new entry. Returns the entry.
+local function AddEntry(list, recipeID, count, name)
+    local entry
+    for _, e in ipairs(list) do
+        if e.recipeID == recipeID then entry = e break end
+    end
+    if not entry then
+        entry = { recipeID = recipeID, count = 0, name = name }
+        list[#list + 1] = entry
+    end
+    entry.count = ClampCount(entry.count + ClampCount(count))
+    return entry
+end
+
+-- A clean copy of a saved list: entries need a numeric recipeID, counts become whole numbers
+-- from 1 to MAX_COUNT (missing ones 1), names that aren't strings are dropped, and repeats of a recipe merge.
+local function SanitizeList(list)
+    local clean = {}
+    for _, entry in ipairs(list) do
+        if type(entry) == "table" and type(entry.recipeID) == "number" then
+            AddEntry(clean, entry.recipeID, tonumber(entry.count) or 1,
+                type(entry.name) == "string" and entry.name or nil)
+        end
+    end
+    return clean
+end
+
 EspiUtils.MaterialsCore = {
     MAX_DEPTH = MAX_DEPTH,
-    Compute = Compute,
+    MAX_COUNT = MAX_COUNT,
+    ComputeList = ComputeList,
+    ClampCount = ClampCount,
+    AddEntry = AddEntry,
+    SanitizeList = SanitizeList,
 }

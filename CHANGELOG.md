@@ -4,6 +4,7 @@
 
 - The Well Fed reminder hides while swimming and returns when you leave the water if the buff is still missing or about to expire.
 - The settings page lists GitHub Sponsors as a way to support the addon.
+- Raw Materials has a craft list: **Add selected** puts the selected recipe on it at the Create box count (or adds that many more), and each entry has -, +, a count box and remove (shift-click -/+ for 5). The panel then sums every listed recipe into one Need/Have/Short breakdown, with intermediates you own used up only once. `/espiutils mats add [count] | list | clear` do the same from chat. The list is saved per character.
 
 ## 1.16.0
 
