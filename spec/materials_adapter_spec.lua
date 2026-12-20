@@ -27,10 +27,7 @@ local function Setup(opts)
     _G.ProfessionsFrame = nil
     _G.InCombatLockdown = function() return false end
     _G.C_Timer = { After = function() end }
-    _G.wipe = function(t)
-        for k in pairs(t) do t[k] = nil end
-        return t
-    end
+    _G.wipe = helpers.Wipe
     _G.C_Item = {
         GetItemNameByID = function(id) return names[id] end,
         RequestLoadItemDataByID = function(id) seen.requested[#seen.requested + 1] = id end,
