@@ -335,7 +335,7 @@ Settings (`EspiUtilsAccountDB.bags`):
 | `splitBound` | true | bound gear separate from tradeable gear |
 | `junk` | true | grey items own group |
 | `questItems` | true | quest items own group; off sorts them in Other |
-| `debug` | false | per-pass detail in chat and the log |
+| `debug` | false | per-pass detail in chat and the log, plus per-step timing (see Engine) |
 | `order` | see below | `{ top = {ids}, bottom = {ids} }` |
 | `log` | `{}` | run history |
 
@@ -356,7 +356,8 @@ Sort rules:
 - Refused in combat, with an item on the cursor, with no ItemLocation API, with no bags to sort, or while already sorting. Combat starting mid-sort stops it.
 - General bags sort as one region in display order. The reagent bag and profession bags sort within themselves. Bags set to "Ignore this bag" are left alone.
 - Partial stacks are merged. Items in general bags move into free slots of reagent/profession bags they fit.
-- Engine: one step per 0.05 s; waits up to 3 s for item locks; at most 60 passes.
+- Engine: one step per 0.05 s; waits up to 3 s for item locks. A step issues at most 12 moves (merges, fills and swaps together); a pass that needs more carries on in the next step. At most 60 passes and 600 steps (lock waits not counted).
+- Debug timing: every tick is timed, including ticks spent waiting for item locks. A tick that issues moves, or that starts more than 100 ms after the previous tick ended, logs its moves, its own time in ms and the ms since the previous tick (frames drawn in between, so bag redraws show there). Lock-wait ticks are labelled "waiting for locks after step N". The result line, and the "sort stopped" line when a sort gives up or errors, adds the slowest step and the longest gap.
 - Log lines persist in the account DB: kept to the last 200, trimmed in batches once past 250. Written to disk on `/reload` or logout.
 
 ## Keep Bags Open (`KeepBagsOpen.lua`)

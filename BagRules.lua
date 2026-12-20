@@ -3,6 +3,11 @@ local _, EspiUtils = ...
 local STEP_INTERVAL = 0.05 -- seconds between move-engine steps
 local LOCK_TIMEOUT = 3     -- seconds to wait for item locks to clear
 local MAX_PASSES = 60
+-- Moves issued per step. Issuing a whole pass at once froze the screen: every move fires lock and
+-- bag events, and the bag frame redraws for each. A pass that needs more carries on next step.
+local MAX_MOVES_PER_STEP = 12
+local MAX_STEPS = 600      -- hard guard on steps in one sort, lock waits not counted
+local HITCH_MS = STEP_INTERVAL * 1000 * 2 -- debug: a tick starting this late after the last one is logged
 local ROW_TOL = 2          -- px; button tops are floats
 local LOG_MAX = 200        -- lines kept in EspiUtilsAccountDB.bags.log
 local LOG_SLACK = 50       -- the log may grow this far past LOG_MAX before it is trimmed
@@ -532,11 +537,17 @@ end
 
 local run -- state of the sort in progress; nil when idle
 
+-- debug timing summary for the result line, "" when debug is off or no tick was timed yet
+local function TimingNote()
+    if not (db.debug and run.slowestStep) then return "" end
+    return (" (slowest step %.1f ms, longest gap %.0f ms)"):format(run.slowestStep, run.longestGap)
+end
+
 local function Stop(reason)
     if not run then return end
     run.ticker:Cancel()
     if reason then
-        Say(("sort stopped: %s (pass %d, %d moves)"):format(reason, run.passes, run.moves))
+        Say(("sort stopped: %s (pass %d, %d moves)%s"):format(reason, run.passes, run.moves, TimingNote()))
     end
     run = nil
 end
@@ -547,6 +558,8 @@ local function Done(stuck)
         message = ("sorted: %d moves, %d merges, %d passes, %.1fs"):format(
             run.moves, run.merges, run.passes, GetTime() - run.start)
     end
+    -- Done runs inside the last step, so that step's own time isn't in these. It issues no moves.
+    message = message .. TimingNote()
     local locked = stuck > 0 and ("%d locked items not moved"):format(stuck) or nil
     local result = locked and (message .. "; " .. locked) or message
     local onDone = run.onDone
@@ -585,6 +598,7 @@ local function Move(a, b, amount)
     run.pending[#run.pending + 1] = a
     run.pending[#run.pending + 1] = b
     run.moved[a], run.moved[b] = true, true
+    run.budget = run.budget - 1
     return true
 end
 
@@ -595,6 +609,14 @@ local function PendingLocked()
         if info and info.isLocked then return true end
     end
     return false
+end
+
+-- true once this step has issued MAX_MOVES_PER_STEP moves. Marks the pass as carried over, so
+-- the next step finishes it instead of starting a new one.
+local function OutOfMoves()
+    if run.budget > 0 then return false end
+    run.carry = true
+    return true
 end
 
 -- earliest stack to merge into and a later one to pick up, skipping pairs already tried
@@ -615,6 +637,7 @@ end
 -- one merge per item per pass; returns the merges issued.
 -- Grouped by link, not itemID: the same item with different links may not stack.
 local function MergeRegion(region, recs)
+    if OutOfMoves() then return 0 end -- an earlier region used up this step's moves
     local groups, order = {}, {}
     for i = 1, region.n do
         local r = recs[i]
@@ -634,6 +657,7 @@ local function MergeRegion(region, recs)
 
     local moves = 0
     for _, g in ipairs(order) do
+        if OutOfMoves() then break end -- the rest merge next step
         local si, di = PickPair(region, g)
         if si then
             local room = g.max - recs[di].count
@@ -679,6 +703,9 @@ end
 -- Swaps keep the region's set of records, so its desired layout is kept until a merge, a fill
 -- or an outside change (Step clears region.des).
 local function OrderRegion(region, recs)
+    -- An earlier region used up this step's moves. Skip building the layout and sources; this
+    -- step already issued moves, so the zero stuck count is never read (Done needs no moves).
+    if OutOfMoves() then return 0, nil, 0 end
     region.des = region.des or BuildDesired(region, recs, run.layout)
     local des = region.des
     local sources = Sources(region, recs, des)
@@ -689,6 +716,9 @@ local function OrderRegion(region, recs)
             stuck = stuck + 1
         end
         if want and not used[i] and not (have and have.key == want.key) then
+            -- out of moves: the rest go next step. stuck is only read when no moves were issued
+            -- (Done), and then the budget wasn't touched, so the early stop never skews it
+            if OutOfMoves() then break end
             local j = not (have and have.locked) and TakeSource(sources, used, want.key)
             if j then
                 local ok, err = Move(region.slots[j], region.slots[i])
@@ -727,10 +757,13 @@ local function FillSpecialBags(snaps)
     for ri = 2, #run.regions do
         local special, rsnap, free = run.regions[ri], snaps[ri], 1
         for i = 1, general.n do
+            if OutOfMoves() then return moves end -- the rest move next step
             local r = gsnap[i]
             if r and not r.locked and FitsBag(special, r) then
                 local s = general.slots[i]
-                local id = s.bag .. ":" .. s.slot .. ":" .. r.itemID
+                -- numeric like PickPair's: no string garbage per candidate every step.
+                -- itemIDs stay well under 1e7, and the product fits a double exactly.
+                local id = (s.bag * 1000 + s.slot) * 1e7 + r.itemID
                 if not run.fillTried[id] then
                     while free <= special.n and rsnap[free] do free = free + 1 end
                     if free > special.n then break end
@@ -760,10 +793,18 @@ local function Step()
     local moved = run.moved
     run.moved = {}
 
-    if run.passes >= MAX_PASSES then
-        return Stop("gave up after " .. MAX_PASSES .. " passes")
+    run.steps = run.steps + 1
+    if run.steps > MAX_STEPS then
+        return Stop("gave up after " .. MAX_STEPS .. " steps")
     end
-    run.passes = run.passes + 1
+    -- a step that ran out of moves left its pass unfinished: this step carries it on
+    if not run.carry then
+        if run.passes >= MAX_PASSES then
+            return Stop("gave up after " .. MAX_PASSES .. " passes")
+        end
+        run.passes = run.passes + 1
+    end
+    run.carry, run.budget = false, MAX_MOVES_PER_STEP
 
     -- Records carry over between passes; only what moved or changed is read again.
     local snaps, merged = run.snaps, 0
@@ -806,8 +847,29 @@ local function Step()
     Debug("pass %d: %d moves", run.passes, ordered)
 end
 
+-- Debug timing for one tick. ms is the time spent in Step. gap is the time since the previous
+-- tick ended, which takes in the frames drawn in between: a gap well past STEP_INTERVAL means
+-- the game stalled after our moves (bag events, redraws), not in our own code. Ticks spent
+-- waiting on item locks are timed too, since the stall after a step's moves lands in them.
+local function Timing(r, started, issued, waited)
+    local now = debugprofilestop()
+    local ms = now - started
+    local gap = r.lastTick and started - r.lastTick or 0
+    r.lastTick = now
+    r.slowestStep = math.max(r.slowestStep or 0, ms)
+    r.longestGap = math.max(r.longestGap or 0, gap)
+    if issued > 0 or gap > HITCH_MS then
+        local what = waited and ("waiting for locks after step %d"):format(r.steps)
+            or ("step %d (pass %d)"):format(r.steps, r.passes)
+        Say(("%s: %d moves, %.1f ms, %.0f ms since last tick"):format(what, issued, ms, gap))
+    end
+end
+
 local function Tick()
+    local r, started = run, db.debug and debugprofilestop()
+    local moves, steps = r.moves + r.merges, r.steps
     local ok, err = pcall(Step)
+    if started then Timing(r, started, r.moves + r.merges - moves, r.steps == steps) end
     if not ok then
         ClearCursor() -- the error may have hit between the two pickups
         Stop("Lua error: " .. tostring(err))
@@ -870,7 +932,7 @@ local function Sort(onDone)
     run = {
         onDone = onDone,
         regions = regions, sets = BuildSets(), layout = SortLayout(), rules = rules,
-        passes = 0, moves = 0, merges = 0,
+        passes = 0, steps = 0, moves = 0, merges = 0,
         tried = {}, fillTried = {}, pending = {}, moved = {}, snaps = {}, start = GetTime(),
     }
     run.ticker = C_Timer.NewTicker(STEP_INTERVAL, Tick)

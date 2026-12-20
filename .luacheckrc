@@ -16,7 +16,7 @@ read_globals = {
     "IsResting", "IsShiftKeyDown", "IsSwimming", "OpenAllBags", "OpenBag","PlaySound", "ToggleGameMenu", "UnitClass",
     "UnitClassBase", "UnitIsDeadOrGhost", "UnitName", "IsPlayerSpell", "IsSpellKnown",
     "IsInRaid", "IsInGroup", "IsInGuild", "SendChatMessage", "GetNumGroupMembers", "UnitExists", "UnitIsConnected",
-    "UnitIsVisible", "UnitInRange", "UnitIsUnit", "UnitPowerType", "date", "geterrorhandler",
+    "UnitIsVisible", "UnitInRange", "UnitIsUnit", "UnitPowerType", "date", "debugprofilestop", "geterrorhandler",
     "UnitLevel", "UnitIsAFK", "UnitOnTaxi","IsMounted", "IsInInstance", "GetAddOnMetadata",
     "hooksecurefunc", "issecretvalue", "strtrim", "tContains", "wipe",
     "StaticPopup_Hide",
