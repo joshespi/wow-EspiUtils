@@ -1,5 +1,10 @@
 ﻿# Changelog
 
+## 1.17.1
+
+- Bag sort no longer freezes the screen on a messy bag: it moves at most 12 items at a time instead of a whole pass at once. Large sorts take a little longer.
+- Bag sort debug mode (`/espiutils bags debug`) logs how long each step takes and the time since the last one, so lag can be traced to the sort or to the bag redraws after it.
+
 ## 1.17.0
 
 - The Well Fed reminder hides while swimming and returns when you leave the water if the buff is still missing or about to expire.
