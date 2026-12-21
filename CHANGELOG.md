@@ -1,5 +1,9 @@
 ﻿# Changelog
 
+## 1.17.2
+
+- Keep Bags Open no longer prints "the game blocked RunBinding()" (or shows the "disable this addon?" popup) when a keypress is passed on from a reopened bag after the stack-split box has closed. As before, the block is saved for `/espiutils keep blocked`.
+
 ## 1.17.1
 
 - Bag sort no longer freezes the screen on a messy bag: it moves at most 12 items at a time instead of a whole pass at once. Large sorts take a little longer.

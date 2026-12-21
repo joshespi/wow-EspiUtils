@@ -281,17 +281,18 @@ local function Ago(seconds)
     return seconds and ("%.1fs ago"):format(seconds) or "never"
 end
 
--- Bags reopened from addon code are tainted, so the stack-split popup opened
--- from one is too, and the keys it passes on to RunBinding get blocked. That
--- is harmless, but the game's "disable this addon?" popup isn't. Only this
--- known case is hidden; any other block keeps its popup.
+-- Bags reopened from addon code are tainted, so frames opened from them (the
+-- stack-split box and others) are too, and the keys they pass on to
+-- RunBinding get blocked. That is harmless, but the game's "disable this
+-- addon?" popup isn't. The addon never calls RunBinding itself, so after a
+-- reopen any RunBinding block is this case, even if the frame that passed the
+-- key has already closed. Any other block keeps its popup.
 -- Both the event and the popup it shows have this name.
 local FORBIDDEN = "ADDON_ACTION_FORBIDDEN"
 local hidePopup = false -- cleared if another addon's popup replaces ours
 
-local function IsKnownStackSplitBlock(event, func)
+local function IsKnownReopenBlock(event, func)
     return event == FORBIDDEN and func == "RunBinding()" and db.enabled and lastOpenedAt ~= nil
-        and StackSplitFrame and StackSplitFrame:IsShown()
 end
 
 -- Hiding a Blizzard popup from addon code runs its OnHide tainted, which can
@@ -331,8 +332,8 @@ local function OnBlocked(event, func)
     }
     table.insert(db.blocked, 1, entry)
     for i = #db.blocked, MAX_BLOCKED + 1, -1 do db.blocked[i] = nil end
-    -- The known case is still saved above, but stays quiet: no popup, no chat.
-    if IsKnownStackSplitBlock(event, func) then
+    -- The reopen case is still saved above, but stays quiet: no popup, no chat.
+    if IsKnownReopenBlock(event, func) then
         hidePopup = true
         RequestHidePopup()
     elseif not reported[func] then

@@ -382,7 +382,7 @@ Behavior:
 - Never reopens in combat: missing wanted bags are held and reopened at `PLAYER_REGEN_ENABLED`. A toggle made meanwhile does not drop them.
 - When the game is not allowing bags (center panels, hidden UI, cinematics) it waits for an unblock signal (panel hidden, windows closed, UI shown); falls back to a 0.5 s poll, at most 10 retries.
 - Turning `reagent` off stops wanting the reagent bag without opening or closing it.
-- The "disable this addon?" popup for a blocked `RunBinding()` is suppressed after a reopen but the block is still saved for `blocked`. Any other block shows the popup.
+- The "disable this addon?" popup for a blocked `RunBinding()` is suppressed (no popup, no chat line) once bags have been reopened, even after the frame that passed the key has closed; the block is still saved for `blocked`. Any other block shows the popup.
 
 ## Quest Tracker sorting (`QuestSort.lua`)
 
