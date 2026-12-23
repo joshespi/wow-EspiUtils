@@ -41,9 +41,9 @@ end
 -- o.key, o.title, o.icon: the banner alert's key, title and default icon.
 -- o.command: the slash command word; o.label: "Food"; o.defaults: saved defaults; o.maxLead.
 -- o.settings(): the saved table (nil before load).
--- o.ready(): false while the reminder cannot work (missing APIs, no tracked buffs); optional.
+-- o.ready(): false while the reminder cannot work (missing APIs, no tracked buffs).
 -- o.track(): runs on every update and visibility change once ready, before the hide checks
---   (aura event registration); optional.
+--   (aura event registration).
 -- o.evaluate(): the module's state logic, run only when the banner can show it. Returns
 --   text (nil hides the alert), icon (nil: o.icon) and delay (seconds until the next check, nil: none).
 -- o.canPreview(): optional extra gate for the preview.
@@ -75,11 +75,11 @@ function EspiUtils.NewBuffReminderAPI(o)
     -- the banner's visibility listener runs this again once it can.
     function api.Update()
         CancelTimer()
-        if o.ready and not o.ready() then
+        if not o.ready() then
             api.Hide()
             return
         end
-        if o.track then o.track() end -- follows SetEnabled
+        o.track() -- follows SetEnabled
         local settings = o.settings()
         if not settings.enabled or (settings.hideResting and IsResting()) or not EspiUtils.Banner.CanShow() then
             api.Hide()
@@ -112,8 +112,8 @@ function EspiUtils.NewBuffReminderAPI(o)
     -- mounted", ...) or on entering the world; the module's own events and the timer cover the rest.
     local couldShow
     EspiUtils.Banner.OnVisibilityChanged(function(event, canShow)
-        if o.ready and not o.ready() then return end
-        if o.track then o.track() end
+        if not o.ready() then return end
+        o.track()
         if event == "PLAYER_ENTERING_WORLD" or (canShow ~= couldShow and IsPlayerInWorld()) then
             couldShow = canShow
             api.Update()
@@ -217,11 +217,6 @@ function EspiUtils.HandleToggleCommand(action, get, set, status)
     return true
 end
 
--- Previews ignore the hide options but still wait for a calm moment.
-function EspiUtils.CanPreviewReminder()
-    return not InCombatLockdown() and not UnitIsDeadOrGhost("player")
-end
-
 -- note: optional text before the full stop (", for classes with tracked buffs").
 function EspiUtils.PrintPreviewBlocked(note)
     EspiUtils.Print("Preview available while alive and out of combat" .. (note or "") .. ".")
@@ -271,35 +266,6 @@ function EspiUtils.SetTooltip(widget, content, anchor)
         end
     end)
     widget:SetScript("OnLeave", HideTooltip)
-end
-
-function EspiUtils.OnOff(on)
-    return on and "on" or "off"
-end
-
--- Countdown text for a remaining time ("4:05"), and the delay until the text next changes.
-function EspiUtils.FormatCountdown(remaining)
-    local seconds = math.ceil(remaining)
-    return ("%d:%02d"):format(math.floor(seconds / 60), seconds % 60), remaining - seconds + 1
-end
-
-function EspiUtils.IsWholeInRange(value, min, max)
-    return type(value) == "number" and value >= min and value <= max and value % 1 == 0
-end
-
--- Returns request(): the first call schedules fn after delay seconds (0: next frame); calls
--- made before it runs collapse into that one. The flag clears before fn runs, so fn may request again.
-function EspiUtils.Debounce(fn, delay)
-    local queued = false
-    local function run()
-        queued = false
-        fn()
-    end
-    return function()
-        if queued then return end
-        queued = true
-        C_Timer.After(delay or 0, run)
-    end
 end
 
 -- Runs fn now when out of combat; otherwise once combat ends. Queuing the same key again

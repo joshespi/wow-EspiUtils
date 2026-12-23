@@ -318,6 +318,23 @@ describe("Materials ComputeList", function()
         assert.equals(3, RowOf(result, THREAD).need)
     end)
 
+    it("lists a reagent's step first even when owned stock covered its first use", function()
+        -- Bolts need thread wound first. The one spool owned covers entry 1 but not entry 2.
+        local SPOOL = 30
+        local t = Setup({
+            recipes = {
+                [BOLT] = Entry(2, 1, { { id = SPOOL, qty = 1 } }),
+                [SPOOL] = Entry(3, 1, { { id = THREAD, qty = 1 } }),
+            },
+            reagents = { [4] = { { BOLT, 1 } }, [5] = { { BOLT, 1 } } },
+            owned = { [SPOOL] = 1 },
+        })
+        local result = t.ComputeList({ { recipeID = 4, count = 1 }, { recipeID = 5, count = 1 } })
+        assert.equals(2, #result.steps)
+        assert.same({ id = SPOOL, crafts = 1, yield = 1 }, result.steps[1])
+        assert.same({ id = BOLT, crafts = 2, yield = 1 }, result.steps[2])
+    end)
+
     it("merges the craft steps of a shared intermediate into one step", function()
         local t = ListSetup()
         local result = t.ComputeList({ { recipeID = 1, count = 1 }, { recipeID = 3, count = 1 } })

@@ -1,6 +1,7 @@
 name: Lint
 
 on:
+  workflow_call: # release.yml runs these jobs before publishing
   pull_request:
   push:
     branches: [main]
@@ -10,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: lunarmodules/luacheck@v1
+      - uses: lunarmodules/luacheck@v1.2.0 # keep in step with .githooks/pre-commit
 
   test:
     runs-on: ubuntu-latest

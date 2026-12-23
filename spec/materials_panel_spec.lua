@@ -57,7 +57,6 @@ local function Setup(opts)
 
     t.addon = helpers.FakeAddon({
         SetTooltip = function() end,
-        OnOff = function(on) return on and "on" or "off" end,
     })
     assert(loadfile("MaterialsCore.lua"))("EspiUtils", t.addon)
     assert(loadfile("Materials.lua"))("EspiUtils", t.addon)
@@ -417,6 +416,23 @@ describe("Materials panel", function()
             t.frame.CraftingPage.CreateMultipleInputBox.value = 4
             t.panel:Fire("OnUpdate", 0.3)
             assert.equals(0, t.timer.pending())
+        end)
+    end)
+
+    describe("closed professions window", function()
+        it("skips renders while closed and refreshes when it opens again", function()
+            local t = Run()
+            t.Select(1)
+            t.timer.Flush()
+            t.frame:Hide()
+            t.panel.title:SetText("stale")
+            t.Select(1)
+            t.timer.Flush()
+            assert.equals("stale", t.panel.title:GetText())
+            t.frame:Show()
+            t.panel:Fire("OnShow")
+            t.timer.Flush()
+            assert.equals("Bolt Stew x1", t.panel.title:GetText())
         end)
     end)
 

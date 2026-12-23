@@ -95,7 +95,6 @@ local function AddNote(panel, text)
     fs:SetJustifyH("LEFT")
     fs:SetText(text)
     panel.y = panel.y - math.max(fs:GetStringHeight(), 14) - 12
-    return fs
 end
 
 local function AddHeader(panel, text)
@@ -134,25 +133,22 @@ local function AddCheck(panel, label, tip, get, set, opts)
         if enabledIf then SetCheckEnabled(check, enabledIf() and true or false) end
     end
     panel.y = panel.y - 28
-    return check
 end
 
 -- A check for the boolean api.GetSettings()[key]; set(on) stores it.
 local function AddSettingCheck(panel, label, tip, api, key, set)
-    return AddCheck(panel, label, tip, function() return api.GetSettings()[key] end, set)
+    AddCheck(panel, label, tip, function() return api.GetSettings()[key] end, set)
 end
 
 -- One check per spec { key, label, tip, opts } for a boolean in settings(); set(key, on)
--- stores it. opts is passed to AddCheck. Returns the checks by key.
+-- stores it. opts is passed to AddCheck.
 local function AddChecks(panel, settings, set, specs)
-    local checks = {}
     for _, spec in ipairs(specs) do
         local key = spec[1]
-        checks[key] = AddCheck(panel, spec[2], spec[3],
+        AddCheck(panel, spec[2], spec[3],
             function() return settings()[key] end,
             function(on) set(key, on) end, spec[4])
     end
-    return checks
 end
 
 -- A whole-number box from min to max. set returns false for a value out of range,
@@ -181,7 +177,6 @@ local function AddNumber(panel, label, min, max, get, set)
     Tooltip(box, range)
     panel.refreshers[#panel.refreshers + 1] = refresh
     panel.y = panel.y - 30
-    return box
 end
 
 -- A read-only box that selects its text on focus so it can be copied.
@@ -194,7 +189,6 @@ local function AddCopyBox(panel, value, width)
     box:SetText(value)
     box:SetCursorPosition(0)
     panel.y = panel.y - 30
-    return box
 end
 
 local function AddButtons(panel, specs)

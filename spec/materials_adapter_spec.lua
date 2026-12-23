@@ -262,7 +262,6 @@ describe("Materials adapter", function()
 
         it("mats status counts the craft list", function()
             local addon = Run({ settings = { list = { { recipeID = 1, count = 1 }, { recipeID = 2, count = 1 } } } })
-            addon.OnOff = function(on) return on and "on" or "off" end -- from EspiUtils.lua, not loaded here
             addon.HandleMaterialsCommand("status", "")
             assert.truthy(addon.messages[1]:find("0 recipes known, 2 on the craft list.", 1, true))
         end)

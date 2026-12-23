@@ -25,8 +25,6 @@ local db                    -- EspiUtilsDB.materials
 local recipes               -- db.recipes: outputItemID -> { recipeID, yield, varies, profession, reagents }
 local craftList             -- db.list: the craft list, { { recipeID, count, name }, ... }
 local selectedRecipe        -- recipeID last shown in the crafting page
-local indexScheduled = false
-local refreshScheduled = false
 
 local TS = C_TradeSkillUI
 -- Needs the Dragonflight-era professions API; checked once at init.
@@ -65,7 +63,6 @@ local function ReadReagents(schematic)
 end
 
 local function IndexRecipes()
-    indexScheduled = false
     local profession = CurrentProfession()
     for _, id in ipairs(TS.GetAllRecipeIDs() or {}) do
         local info = TS.GetRecipeInfo(id)
@@ -92,11 +89,7 @@ local function IndexRecipes()
     end
 end
 
-local function ScheduleIndex()
-    if indexScheduled then return end
-    indexScheduled = true
-    C_Timer.After(0.5, IndexRecipes)
-end
+local ScheduleIndex = EspiUtils.Debounce(IndexRecipes, 0.5)
 
 -- Expansion ---------------------------------------------------------------------------
 
@@ -334,10 +327,6 @@ local function GetStepLine(i, y)
     return fs
 end
 
-local function SetHeader(text)
-    panel.title:SetText(text)
-end
-
 -- Fills the craft list rows; returns the y below them. Entries the breakdown left out
 -- (reagents unreadable) are greyed.
 local function RenderList(result)
@@ -357,7 +346,8 @@ local function RenderList(result)
 end
 
 local function RenderPanel()
-    if not (panel and panel:IsShown()) then return end
+    -- Not IsShown: that stays true while the professions window is closed. OnShow refreshes.
+    if not (panel and panel:IsVisible()) then return end
     local listed = #craftList > 0
     lastCount = CraftCount()
     -- An empty list previews the selected recipe at the Create box count.
@@ -371,7 +361,7 @@ local function RenderPanel()
     local y = RenderList(result)
     panel.columns:SetShown(result ~= nil)
     if not result then
-        SetHeader(listed and "Craft list" or "Raw materials")
+        panel.title:SetText(listed and "Craft list" or "Raw materials")
         panel.empty:SetText(listed and "No reagents found for the craft list."
             or selectedRecipe and "No reagents found for the selected recipe."
             or "Select a recipe to see its raw materials.")
@@ -382,7 +372,7 @@ local function RenderPanel()
         return
     end
     panel.empty:Hide()
-    SetHeader(BreakdownTitle(result, entries))
+    panel.title:SetText(BreakdownTitle(result, entries))
     panel.firstColumn:ClearAllPoints()
     panel.firstColumn:SetPoint("TOPLEFT", 188, y)
     y = y - 22
@@ -417,26 +407,23 @@ local function RenderPanel()
 end
 
 local function Refresh()
-    refreshScheduled = false
     if InCombatLockdown() then return end -- PLAYER_REGEN_ENABLED refreshes again
     RenderPanel()
 end
 
-function ScheduleRefresh()
-    if refreshScheduled then return end
-    refreshScheduled = true
-    C_Timer.After(0.1, Refresh)
-end
+ScheduleRefresh = EspiUtils.Debounce(Refresh, 0.1)
 
-local function UpdateToggle()
+-- Shows or hides the panel and its toggle button to match the settings, once attached.
+local function UpdateShown()
     if not toggle then return end
+    panel:SetShown(db.enabled and db.showPanel)
+    toggle:SetShown(db.enabled)
     toggle:SetText(db.showPanel and "Mats <" or "Mats >")
 end
 
 local function SetPanelShown(on)
     db.showPanel = on and true or false
-    if panel then panel:SetShown(db.enabled and db.showPanel) end
-    UpdateToggle()
+    UpdateShown()
     ScheduleRefresh()
 end
 
@@ -518,9 +505,7 @@ local function AttachPanel()
     if box and box.SetValue then hooksecurefunc(box, "SetValue", ScheduleRefresh) end
 
     attached = true
-    panel:SetShown(db.enabled and db.showPanel)
-    toggle:SetShown(db.enabled)
-    UpdateToggle()
+    UpdateShown()
     ScheduleRefresh()
     return true
 end
@@ -548,8 +533,7 @@ end
 local function SetEnabled(on)
     db.enabled = on and true or false
     if db.enabled and supported then Register() else events:UnregisterAllEvents() end
-    if panel then panel:SetShown(db.enabled and db.showPanel) end
-    if toggle then toggle:SetShown(db.enabled) end
+    UpdateShown()
     ScheduleRefresh()
 end
 

@@ -1,4 +1,5 @@
--- Frame-free helpers shared by every module. No WoW API calls, so the specs load this file as is.
+-- Frame-free helpers shared by every module. Nothing here calls the WoW API while loading, so the
+-- specs load this file as is (Debounce needs C_Timer only when its request runs).
 local _, EspiUtils = ...
 
 -- Fills keys missing from db. opts (optional):
@@ -20,4 +21,33 @@ end
 function EspiUtils.SubTable(store, key)
     if type(store[key]) ~= "table" then store[key] = {} end
     return store[key]
+end
+
+function EspiUtils.OnOff(on)
+    return on and "on" or "off"
+end
+
+-- Countdown text for a remaining time ("4:05"), and the delay until the text next changes.
+function EspiUtils.FormatCountdown(remaining)
+    local seconds = math.ceil(remaining)
+    return ("%d:%02d"):format(math.floor(seconds / 60), seconds % 60), remaining - seconds + 1
+end
+
+function EspiUtils.IsWholeInRange(value, min, max)
+    return type(value) == "number" and value >= min and value <= max and value % 1 == 0
+end
+
+-- Returns request(): the first call schedules fn after delay seconds (0: next frame); calls
+-- made before it runs collapse into that one. The flag clears before fn runs, so fn may request again.
+function EspiUtils.Debounce(fn, delay)
+    local queued = false
+    local function run()
+        queued = false
+        fn()
+    end
+    return function()
+        if queued then return end
+        queued = true
+        C_Timer.After(delay or 0, run)
+    end
 end

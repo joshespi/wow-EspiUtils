@@ -8,11 +8,9 @@ local helpers = require("helpers")
 local EPSILON = 1e-9
 
 local addon
-local refreshes
 
 local function Load()
-    refreshes = 0
-    addon = helpers.FakeAddon({ RefreshOptions = function() refreshes = refreshes + 1 end })
+    addon = helpers.FakeAddon()
     assert(loadfile("MinimapButton.lua"))("EspiUtils", addon)
     return addon.MinimapButton
 end
@@ -69,12 +67,6 @@ describe("MinimapButton", function()
             assert.equal(225, button.GetSettings().angle)
         end)
 
-        it("both refresh the options pages", function()
-            button.SetShown(false)
-            assert.equal(1, refreshes)
-            button.ResetPosition()
-            assert.equal(2, refreshes)
-        end)
     end)
 
     describe("InitMinimapButton", function()

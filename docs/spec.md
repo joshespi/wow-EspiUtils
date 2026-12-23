@@ -9,7 +9,7 @@ Entry points:
 - `/espiutils <word> ...` (alias `/espi`), dispatched from one command table in `EspiUtils.lua`. No or unknown word prints the help (one line per command).
 - `/espiutils <word> options` (or `config`) opens that module's settings page. `/espiutils options|config|settings` opens the main page.
 - Standalone aliases: `/bagrules` `/brules` (bags), `/keepbags` `/kbo` (keep), `/momacro` `/mouseovermacros` (mouseover).
-- Settings window (`Options.lua`): a main page plus one subpage per module, built the first time a page is opened. Uses the `Settings` canvas API, else `InterfaceOptions_AddCategory`.
+- Settings window (`Options.lua`): a main page plus one subpage per module, built the first time a page is opened. Uses the `Settings` canvas API, else `InterfaceOptions_AddCategory`. A command refreshes the pages already built, so an open page shows what it changed.
 - Minimap button and (retail) addon compartment entry, both open the settings.
 
 Module word aliases: `bags`/`bag`, `quests`/`quest`, `mats`/`materials`, `keep`/`keepbags`, `mouseover`/`mo`, `boosh`/`bewsh`.
@@ -51,7 +51,7 @@ Note on terms: "timed" has two meanings in code. `alert.duration` makes an alert
 - Not mounted, when "Hide while mounted" is on.
 - Not in a battleground or arena, when "Hide in battlegrounds and arenas" is on.
 
-`Banner.CanShow(true)` (the posture, water and stand up reminders) additionally needs:
+Alerts with `timed = true` (the posture, water and stand up reminders) additionally need:
 
 - Not AFK.
 - Not in an instance, when "Hide posture, water and stand up reminders in instances" is on. Well Fed, rebuff and Boosh are not affected by this option.
@@ -434,7 +434,7 @@ Recipe index:
 Breakdown (`MaterialsCore`, pure, no WoW API):
 
 - Expands reagents depth-first to a maximum depth of 6, never into itself (cycle guard) and never back into the entry's own recipe output.
-- Crafts needed = `ceil(need / yield)` per intermediate.
+- Crafts needed = `ceil(need / yield)` per intermediate. Craft steps are ordered so each comes after the steps that make its reagents.
 - With `useIntermediates`, a shared pool of owned intermediates is taken first and used once across the whole list.
 - `expandOthers` off skips recipes from another profession than the open window.
 - Outputs: raw rows `{ id, need, have, short, name }` sorted by shortage descending then name; craft steps; entries. Entries whose reagents cannot be read are left out; nil if none can be read.
@@ -466,7 +466,7 @@ Macro body (exact; also the test for "ours"):
 
 `harm` uses `[@mouseover,harm,nodead][]`. Falls back to the target.
 
-Commands: `/espiutils mouseover [add | harm | del | list | sync] <spells>`. Spells are comma separated; shift-clicked spell links are accepted. `del` also accepts `remove`. No word prints help.
+Commands: `/espiutils mouseover [add | harm | del | list | sync] <spells>`. Spells are comma separated, except that text matching one full spell name (in the list or spellbook) is kept whole, commas included; shift-clicked spell links are accepted. `del` also accepts `remove`. No word prints help.
 
 - `add` friendly, `harm` hostile; adding an existing spell switches its kind. Names match the list case-insensitively.
 - Name matching against the spellbook (castable, non-passive, non-offspec): exact, then unique prefix, then unique substring, then edit distance up to `min(2, floor(len/4))` with a unique best. Corrections are printed. Ambiguous matches use the text as typed with a note. A spell not in the spellbook is saved anyway with a note.

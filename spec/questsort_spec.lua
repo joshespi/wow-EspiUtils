@@ -159,7 +159,6 @@ local function Setup(opts)
         AfterCombat = function(_, fn) w.afterCombat = fn end,
         WhenFrame = function() end,
         HandleToggleCommand = function() return false end,
-        OnOff = function(on) return on and "on" or "off" end,
     })
     w.messages = addon.messages
     function w.clearMessages()

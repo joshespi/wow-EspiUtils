@@ -488,7 +488,7 @@ end
 -- the general bags share one region (first, in display order); reagent and profession bags sort alone
 local function BuildRegions()
     local regions, general = {}, {}
-    for bag = Enum.BagIndex.Backpack, Enum.BagIndex.ReagentBag do
+    for bag = Enum.BagIndex.Backpack, EspiUtils.LAST_BAG do
         local slots = AllSlots(bag)
         if #slots > 0 and not Ignored(bag) then
             local _, family = C_Container.GetContainerNumFreeSlots(bag)
@@ -595,8 +595,6 @@ local function Move(a, b, amount)
             return nil, "an item got stuck on your cursor"
         end
     end
-    run.pending[#run.pending + 1] = a
-    run.pending[#run.pending + 1] = b
     run.moved[a], run.moved[b] = true, true
     run.budget = run.budget - 1
     return true
@@ -604,7 +602,7 @@ end
 
 -- only wait on slots we moved: an item locked by trade or mail mustn't stall the sort
 local function PendingLocked()
-    for _, s in ipairs(run.pending) do
+    for s in pairs(run.moved) do
         local info = C_Container.GetContainerItemInfo(s.bag, s.slot)
         if info and info.isLocked then return true end
     end
@@ -675,7 +673,7 @@ local function Sources(region, recs, des)
     local byKey = {}
     for j = 1, region.n do
         local src, target = recs[j], des[j]
-        if src and src.key ~= nil and not src.locked and not (target and target.key == src.key) then
+        if src and not src.locked and not (target and target.key == src.key) then
             local list = byKey[src.key]
             if not list then
                 list = { next = 1 }
@@ -789,7 +787,6 @@ local function Step()
         return
     end
     run.lockSince = nil
-    run.pending = {}
     local moved = run.moved
     run.moved = {}
 
@@ -933,7 +930,7 @@ local function Sort(onDone)
         onDone = onDone,
         regions = regions, sets = BuildSets(), layout = SortLayout(), rules = rules,
         passes = 0, steps = 0, moves = 0, merges = 0,
-        tried = {}, fillTried = {}, pending = {}, moved = {}, snaps = {}, start = GetTime(),
+        tried = {}, fillTried = {}, moved = {}, snaps = {}, start = GetTime(),
     }
     run.ticker = C_Timer.NewTicker(STEP_INTERVAL, Tick)
 end
@@ -1052,7 +1049,7 @@ local bankOpen = false
 -- sends every unlocked crafting reagent in the bags to the bank; returns how many were sent
 local function DepositReagents()
     local sent = 0
-    for bag = Enum.BagIndex.Backpack, Enum.BagIndex.ReagentBag do
+    for bag = Enum.BagIndex.Backpack, EspiUtils.LAST_BAG do
         for slot = 1, EspiUtils.NumSlots(bag) do
             local info = C_Container.GetContainerItemInfo(bag, slot)
             if info and not info.isLocked and StaticInfo(info.itemID).reagent then

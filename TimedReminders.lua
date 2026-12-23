@@ -40,12 +40,15 @@ local Fire
 
 -- Pushes due later until no other reminder is due within STAGGER_SECONDS,
 -- so reminders with the same interval or clock don't all fire at once.
+-- due is compared with the very sum it is set to. Testing the difference instead could round to
+-- just under STAGGER_SECONDS and set the same due again, forever.
 local function Staggered(reminder, due)
     local moved = true
     while moved do
         moved = false
         for _, other in pairs(reminders) do
-            if other ~= reminder and other.dueAt and math.abs(due - other.dueAt) < STAGGER_SECONDS then
+            if other ~= reminder and other.dueAt
+                and due > other.dueAt - STAGGER_SECONDS and due < other.dueAt + STAGGER_SECONDS then
                 due = other.dueAt + STAGGER_SECONDS
                 moved = true
             end

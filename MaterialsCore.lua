@@ -53,12 +53,6 @@ local function Expand(id, need, ctx, top, path, depth)
     end
     if need <= 0 then return end
     local crafts = math.ceil(need / entry.yield)
-    path[id] = true
-    for _, reagent in ipairs(entry.reagents) do
-        Expand(reagent.id, reagent.qty * crafts, ctx, top, path, depth + 1)
-    end
-    path[id] = nil
-    if entry.varies then ctx.varies = true end
     local step = ctx.stepOf[id]
     if not step then
         step = { id = id, crafts = 0, yield = entry.yield }
@@ -66,6 +60,30 @@ local function Expand(id, need, ctx, top, path, depth)
         ctx.steps[#ctx.steps + 1] = step
     end
     step.crafts = step.crafts + crafts
+    path[id] = true
+    for _, reagent in ipairs(entry.reagents) do
+        Expand(reagent.id, reagent.qty * crafts, ctx, top, path, depth + 1)
+    end
+    path[id] = nil
+    if entry.varies then ctx.varies = true end
+end
+
+-- The craft steps (ctx.steps holds them as first needed) with each one after the steps that
+-- make its reagents. Done once every entry is expanded: bags may cover a reagent's first use,
+-- so its own step can turn up later than the step that needs it.
+local function OrderSteps(ctx)
+    local ordered, visited = {}, {}
+    local function Visit(step)
+        if visited[step] then return end
+        visited[step] = true
+        for _, reagent in ipairs(ctx.src.recipes[step.id].reagents) do
+            local needed = ctx.stepOf[reagent.id]
+            if needed then Visit(needed) end
+        end
+        ordered[#ordered + 1] = step
+    end
+    for _, step in ipairs(ctx.steps) do Visit(step) end
+    return ordered
 end
 
 -- Combined breakdown of a craft list (one entry for a single recipe). entries = { { recipeID, count, name }, ... } (name optional).
@@ -78,7 +96,7 @@ local function ComputeList(src, entries)
         src = src,
         raw = {}, rawNeed = {}, steps = {}, stepOf = {}, pool = {}, varies = false,
     }
-    local result = { entries = {}, raw = {}, steps = ctx.steps }
+    local result = { entries = {}, raw = {} }
     for _, entry in ipairs(entries) do
         local id = entry.recipeID
         local reagents = src.reagents(id)
@@ -95,6 +113,7 @@ local function ComputeList(src, entries)
     end
     if #result.entries == 0 then return nil end
     result.varies = ctx.varies
+    result.steps = OrderSteps(ctx)
     for _, id in ipairs(ctx.raw) do
         local need = ctx.rawNeed[id]
         local have = src.owned(id)

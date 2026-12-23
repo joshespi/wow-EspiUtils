@@ -24,7 +24,7 @@ read_globals = {
     -- frames, mixins and constants
     "BagItemAutoSortButton", "ContainerFrameCombinedBags", "ContainerFrameContainer",
     "ContainerFrameSettingsManager", "GameTooltip", "ItemLocation", "Minimap", "SettingsPanel",
-    "ProfessionsFrame", "StackSplitFrame", "UIParent", "UISpecialFrames", "BACKPACK_CONTAINER", "ITEM_CONJURED", "KEYRING_CONTAINER",
+    "ProfessionsFrame", "UIParent", "UISpecialFrames", "BACKPACK_CONTAINER", "ITEM_CONJURED", "KEYRING_CONTAINER",
     "LE_PARTY_CATEGORY_HOME", "LE_PARTY_CATEGORY_INSTANCE",
     "NUM_BAG_FRAMES", "NUM_CONTAINER_FRAMES", "NUM_TOTAL_BAG_FRAMES", "SOUNDKIT",
 }

@@ -136,7 +136,7 @@ local function requestSync(verbose)
 end
 
 -- Spellbook scan (castable spells only), cached until the book changes.
-local book -- sorted { {name=, icon=, id=}, ... }
+local book -- sorted { {name=, lower=, icon=}, ... }
 
 local function scanBook()
     local out, seen = {}, {}
@@ -154,7 +154,7 @@ local function scanBook()
                 if info and info.itemType == spellType and not info.isPassive
                     and not info.isOffSpec and info.name and not seen[info.name] then
                     seen[info.name] = true
-                    out[#out + 1] = { name = info.name, lower = info.name:lower(), icon = info.iconID, id = info.spellID }
+                    out[#out + 1] = { name = info.name, lower = info.name:lower(), icon = info.iconID }
                 end
             end
         end
@@ -231,10 +231,26 @@ local function parseSpell(arg)
     return arg ~= "" and arg or nil
 end
 
+-- The comma-separated spells in text. Text that is one spell's full name stays whole, since some
+-- names hold commas ("Storm, Earth, and Fire").
+local function splitSpells(text)
+    local whole = strtrim(text)
+    if whole:find(",", 1, true) then
+        if find(whole) then return { whole } end
+        local lower = whole:lower()
+        for _, e in ipairs(getBook()) do
+            if e.lower == lower then return { whole } end
+        end
+    end
+    local pieces = {}
+    for piece in text:gmatch("[^,]+") do pieces[#pieces + 1] = piece end
+    return pieces
+end
+
 local function add(cmd, list)
     local kind = KIND[cmd]
     local parsed, changed = false, false
-    for piece in list:gmatch("[^,]+") do
+    for _, piece in ipairs(splitSpells(list)) do
         local spell = parseSpell(piece)
         if spell then
             parsed = true
@@ -281,7 +297,7 @@ end
 -- waits for combat to end.
 local function remove(list)
     local changed = false
-    for piece in list:gmatch("[^,]+") do
+    for _, piece in ipairs(splitSpells(list)) do
         local spell = parseSpell(piece) -- nil for a blank piece ("a,,b")
         local i = spell and find(spell)
         if i then

@@ -75,16 +75,26 @@ for i = 1, 4 do PARTY_UNITS[i] = "party" .. i end
 local groupUnits = PLAYER_ONLY -- the player plus group members, rebuilt on roster changes
 local groupSet = { player = true }
 
+-- Whether this class buffs others. When it only buffs itself (warrior), other members' auras
+-- can't change the result, so they stay out of groupSet and their events are ignored.
+local function BuffsGroup()
+    for _, entry in ipairs(buffs) do
+        if entry.target == "group" then return true end
+    end
+    return false
+end
+
 local function RebuildGroup()
     local units = { "player" }
-    if IsInRaid and IsInRaid() then
+    local buffsGroup = BuffsGroup()
+    if buffsGroup and IsInRaid and IsInRaid() then
         for i = 1, GetNumGroupMembers() do
             local unit = RAID_UNITS[i]
             if unit and UnitExists(unit) and not UnitIsUnit(unit, "player") then
                 units[#units + 1] = unit
             end
         end
-    elseif IsInGroup and IsInGroup() then
+    elseif buffsGroup and IsInGroup and IsInGroup() then
         for _, unit in ipairs(PARTY_UNITS) do
             if UnitExists(unit) then units[#units + 1] = unit end
         end
@@ -339,20 +349,22 @@ end
 
 -- API, shared by the slash command and the options screen ---------------------------
 
+local function HasBuffs() return buffs ~= nil end
+
 local rebuffOptions = {
     key = "rebuff", command = "rebuff", label = "Rebuff",
     title = "Rebuff", icon = DEFAULT_ICON,
     defaults = DEFAULTS, maxLead = MAX_LEAD,
     settings = function() return settings end,
-    ready = function() return buffs ~= nil end,
+    ready = HasBuffs,
     track = TrackAuras,
     evaluate = Evaluate,
-    canPreview = function() return buffs ~= nil end,
+    canPreview = HasBuffs,
     previewNote = ", for classes with tracked buffs",
     statusExtra = function() return buffs and "" or " No buffs are tracked for this class." end,
 }
 EspiUtils.Rebuff = EspiUtils.NewBuffReminderAPI(rebuffOptions)
-EspiUtils.Rebuff.HasBuffs = function() return buffs ~= nil end
+EspiUtils.Rebuff.HasBuffs = HasBuffs
 local UpdateReminder = EspiUtils.Rebuff.Update
 
 function EspiUtils.HandleRebuffCommand(action, value)

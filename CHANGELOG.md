@@ -1,5 +1,15 @@
 ﻿# Changelog
 
+## 1.17.3
+
+- Bag sort and depositing reagents work on clients that have no reagent bag.
+- `/espiutils mouseover` adds and removes a spell whose own name has commas, such as Storm, Earth, and Fire.
+- Raw Materials lists each craft step after the steps that make its reagents, including when your bags covered the first use of a reagent. The panel no longer updates while the professions window is closed.
+- Fixed a rare freeze when several timed reminders were due at the same moment.
+- Reminder previews wait until a cinematic ends.
+- An open settings page shows what a slash command just changed.
+- The rebuff reminder ignores group members' buffs on classes that only buff themselves.
+
 ## 1.17.2
 
 - Keep Bags Open no longer prints "the game blocked RunBinding()" (or shows the "disable this addon?" popup) when a keypress is passed on from a reopened bag after the stack-split box has closed. As before, the block is saved for `/espiutils keep blocked`.

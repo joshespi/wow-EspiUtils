@@ -85,20 +85,17 @@ local function CreateButton()
     return b
 end
 
--- API shared by the slash command and the options screen. Both setters refresh the
--- options pages, so neither caller has to.
+-- API shared by the slash command and the options screen.
 EspiUtils.MinimapButton = {
     PositionFor = PositionFor,
     GetSettings = function() return settings end,
     SetShown = function(on)
         settings.hide = not on
         UpdateShown()
-        EspiUtils.RefreshOptions()
     end,
     ResetPosition = function()
         settings.angle = DEFAULTS.angle
         UpdatePosition()
-        EspiUtils.RefreshOptions()
     end,
 }
 

@@ -26,7 +26,6 @@ local LEGACY = {
     mouseover = { addon = "MouseoverMacros", title = "Mouseover Macros", handler = EspiUtils.HandleMouseoverCommand,
         db = "MouseoverMacrosDB", hasData = HasSpells },
 }
-EspiUtils.legacy = LEGACY
 EspiUtils.ready = {}
 -- key -> why a legacy-replacing module is off: "legacy" (the old addon is enabled) or "error"
 EspiUtils.offReason = {}
@@ -218,6 +217,7 @@ local function Run(word, rest)
         return
     end
     command.run(action, value, rest, word)
+    EspiUtils.RefreshOptions() -- an open settings page shows what the command changed
 end
 
 SLASH_ESPIUTILS1 = "/espiutils"

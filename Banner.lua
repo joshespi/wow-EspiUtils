@@ -78,11 +78,17 @@ end)
 
 -- Visibility ----------------------------------------------------------------------
 
+-- A calm moment: alive, out of combat and no cinematic. All a preview needs, since previews
+-- ignore the hide options.
+local function CanPreview()
+    return not (combat or cinematic or InCombatLockdown() or UnitIsDeadOrGhost("player"))
+end
+
 -- Whether persistent and timed alerts may show now: alive, out of combat, no cinematic,
 -- and not where the player asked to hide them. Timed alerts (posture, water, stand up)
 -- also wait while AFK and can be hidden in instances.
 local function Visibility()
-    if combat or cinematic or not EspiUtils.CanPreviewReminder() then return false, false end
+    if not CanPreview() then return false, false end
     local general = EspiUtils.General.GetSettings()
     if general.hideMounted and IsMounted and IsMounted() then return false, false end
     local inInstance, kind = IsInInstance()
@@ -91,16 +97,9 @@ local function Visibility()
     return true, timed
 end
 
--- timed: ask for the posture, water and stand up reminders instead of persistent alerts.
-function Banner.CanShow(timed)
-    local normal, timedOk = Visibility()
-    if timed then return timedOk end
-    return normal
-end
-
--- Previews ignore the hide options but still wait until alive, out of combat and no cinematic.
-local function CanPreview()
-    return not combat and EspiUtils.CanPreviewReminder()
+-- Whether a persistent alert may show now.
+function Banner.CanShow()
+    return (Visibility())
 end
 
 -- Whether alert may show, given this Pick's answers for each kind. Previews ignore the
@@ -263,7 +262,7 @@ function Banner.Update(key, text)
 end
 
 -- Pushes alert as a preview (ignores the hide options). False, and nothing queued, when
--- previews are blocked (combat, death). Sets alert.preview, so pass a table of your own.
+-- previews are blocked (combat, death, a cinematic). Sets alert.preview, so pass a table of your own.
 function Banner.Preview(alert)
     if not CanPreview() then return false end
     alert.preview = true
@@ -286,15 +285,15 @@ function Banner.InCombat()
     return combat
 end
 
--- fn(event, normal, timed) runs after every visibility event or Refresh, before the banner
--- re-renders. normal and timed are Banner.CanShow() and Banner.CanShow(true) at that moment.
+-- fn(event, canShow) runs after every visibility event or Refresh, before the banner
+-- re-renders. canShow is Banner.CanShow() at that moment.
 function Banner.OnVisibilityChanged(fn)
     listeners[#listeners + 1] = fn
 end
 
 local function Notify(event)
-    local normal, timed = Visibility()
-    for _, fn in ipairs(listeners) do fn(event, normal, timed) end
+    local canShow = Banner.CanShow()
+    for _, fn in ipairs(listeners) do fn(event, canShow) end
 end
 
 -- Re-evaluate after something that may allow or block alerts changed (a setting, ...).
