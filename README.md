@@ -42,6 +42,8 @@ Bag Rules lets you drag item groups within and between **Top** and **Bottom**. T
 
 By default, Top contains Hearthstone (off by default), Camping, Tools, Equipment Sets, Use-Effect Gear, Heirlooms, Other, Tradeable Gear, and Quest Items. Bottom contains Conjured, Junk, and Bound Gear. Use a row's checkbox to turn its group on or off; with Quest Items off, quest items sort in Other. Preview shows counts in the saved order.
 
+Tradeable Gear sorts by the level needed to equip it, lowest first. Equipment Sets sort set by set, then by equipment slot. Other gear groups sort by equipment slot.
+
 Partial stacks are merged, the reagent and profession bags sort within themselves, and bags set to "Ignore this bag" are left alone. Shift-click Clean Up for Blizzard's sort.
 
 `/espiutils bags [sort | stop | preview | on | off | quest | hearth | camping | tools | sets | toys | heirloom | conjured | bound | junk | log | debug | probe]`

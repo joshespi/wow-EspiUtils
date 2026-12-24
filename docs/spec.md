@@ -355,6 +355,7 @@ Sort rules:
 
 - Refused in combat, with an item on the cursor, with no ItemLocation API, with no bags to sort, or while already sorting. Combat starting mid-sort stops it.
 - General bags sort as one region in display order. The reagent bag and profession bags sort within themselves. Bags set to "Ignore this bag" are left alone.
+- Within a group, items sort by equipment slot, type, quality (best first), item level (highest first), then name. Equipment Sets go set by set first. Tradeable Gear goes by required level first (lowest first, no requirement counts as 0), read from the item link, as copies of one item can differ. That covers Warbound gear, and bound gear when Bound Gear is off.
 - Partial stacks are merged. Items in general bags move into free slots of reagent/profession bags they fit.
 - An item whose data or tooltip has not loaded is sorted by what is known, and read again on every later step of that sort. It never keeps a sort running.
 - Items that arrive, leave or change while a sort runs are sorted in, including one that lands in a slot the sort just emptied.

@@ -60,6 +60,7 @@ function M.New(opts)
     self.drops = 0      -- drops sent on another slot, refused ones included
     self.refusals = 0   -- the drops a special bag turned down
     self.perTick = {}   -- drops of each tick that sent any, in order
+    self.links = {}     -- link -> the last item put with it
     self.bank = {}      -- itemID -> count deposited
     self.errors = {}    -- what the addon passed to geterrorhandler()
     self.combat, self.shift = false, false
@@ -70,6 +71,7 @@ end
 -- Items ------------------------------------------------------------------------------------
 
 -- def: name, maxStack (1), classID (15, miscellaneous), subClassID, equipLoc, quality (1), ilvl,
+-- minLevel (0, the level needed to equip it),
 -- bindType, reagent, family, quest, conjured, refused (special bags turn it down although it
 -- looks like it fits), noMerge (its stacks swap instead of merging), infoAt and tooltipAt (the tick its item data and tooltip load; math.huge:
 -- never. Until infoAt its name, quality, stack size, item level and family read as nil).
@@ -79,7 +81,8 @@ end
 
 -- Puts an item in a slot from outside the sort; no id empties it.
 -- extra: bound, set (names of its equipment sets, as the client lists them), locked (by trade or
--- mail: until cleared), warbound (until equipped), link.
+-- mail: until cleared), warbound (until equipped), link,
+-- minLevel (this copy's own, with its own link).
 function Bags:Put(bag, slot, id, count, extra)
     assert(slot <= self.opts.slots[bag], "no such slot")
     assert(not self:Busy(bag, slot), "the slot has a move under way")
@@ -91,6 +94,7 @@ function Bags:Put(bag, slot, id, count, extra)
     local item = { id = id, count = count or 1, link = "item:" .. id }
     for k, v in pairs(extra or {}) do item[k] = v end
     self.contents[bag][slot] = item
+    self.links[item.link] = item
 end
 
 -- Fills a bag from slot 1. Each entry is an itemID, { id, count, extra }, or false for an empty slot.
@@ -364,10 +368,17 @@ function Bags:InstallItems()
             local def = self.defs[id]
             return id, "", "", def.equipLoc or "", 0, def.classID or 15, def.subClassID or 0
         end,
-        GetItemInfo = WhenLoaded(function(def)
-            return def.name, nil, def.quality or 1, def.ilvl or 1, 0, "", "", def.maxStack or 1, def.equipLoc or "",
-                0, 0, def.classID or 15, def.subClassID or 0, def.bindType or 0, 0, nil, def.reagent == true
-        end),
+        -- by itemID or link
+        GetItemInfo = function(ref)
+            local item = self.links[ref]
+            local id = item and item.id or ref
+            if not self:Loaded(id) then return nil end
+            local def = self.defs[id]
+            local minLevel = item and item.minLevel or def.minLevel or 0
+            return def.name, nil, def.quality or 1, def.ilvl or 1, minLevel, "", "", def.maxStack or 1,
+                def.equipLoc or "", 0, 0, def.classID or 15, def.subClassID or 0, def.bindType or 0, 0, nil,
+                def.reagent == true
+        end,
         GetItemMaxStackSizeByID = WhenLoaded(function(def) return def.maxStack or 1 end),
         GetItemFamily = WhenLoaded(function(def) return def.family or 0 end),
         GetCurrentItemLevel = function(loc)

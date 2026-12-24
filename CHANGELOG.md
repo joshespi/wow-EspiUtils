@@ -1,5 +1,9 @@
 ﻿# Changelog
 
+## 1.18.0
+
+- Bag sort orders Tradeable Gear (BoE and Warbound) by the level needed to equip it, lowest first, instead of by slot. Gear with the same level still sorts by slot.
+
 ## 1.17.4
 
 - Bag sort puts an item whose data or tooltip loads late, such as conjured food, in the right group during the same sort.

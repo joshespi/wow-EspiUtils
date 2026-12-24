@@ -345,6 +345,7 @@ local function Classify(bag, slot, info, sets, general, rules)
         ilvl = C_Item.GetCurrentItemLevel(loc) or 0,
         slotOrder = gear and SLOT_ORDER[equipLoc] or 99,
         setRank = 0,
+        reqLevel = 0, -- level needed to equip it; only read for tradeable gear
         reagent = static.reagent == true, -- isCraftingReagent
         maxStack = static.maxStack, family = static.family or 0,
         partial = info.quality == nil or static.reagent == nil or static.maxStack == nil,
@@ -378,6 +379,10 @@ local function Classify(bag, slot, info, sets, general, rules)
             rec.section = HEIRLOOM
         elseif not rules.splitBound or IsTradeable(info, static, loc) then
             rec.section = BOE
+            -- by link: copies of one item can need different levels
+            local _, _, _, _, reqLevel = C_Item.GetItemInfo(link)
+            rec.reqLevel = reqLevel or 0
+            if not reqLevel then rec.partial = true end
         else
             rec.section = BOUND
         end
@@ -390,6 +395,7 @@ local function Compare(a, b, rank)
         if rank then return rank[a.section] < rank[b.section] end
         return a.section < b.section
     end
+    if a.reqLevel ~= b.reqLevel then return a.reqLevel < b.reqLevel end
     if a.setRank ~= b.setRank then return a.setRank < b.setRank end
     if a.slotOrder ~= b.slotOrder then return a.slotOrder < b.slotOrder end
     if a.classID ~= b.classID then return a.classID < b.classID end

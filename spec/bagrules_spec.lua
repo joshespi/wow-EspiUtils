@@ -228,6 +228,65 @@ describe("bag sort", function()
             assert.are.equal("400 351 - - 350", bags:Show(0))
         end)
 
+        describe("required level", function()
+            local HIGH_CAP, LOW_CAP, LOW_BOOTS, LOW_SWORD = 410, 411, 412, 413
+            local defs = {
+                [HIGH_CAP] = { name = "High Cap", classID = ARMOR, equipLoc = "INVTYPE_HEAD", minLevel = 60 },
+                [LOW_CAP] = { name = "Low Cap", classID = ARMOR, equipLoc = "INVTYPE_HEAD", minLevel = 20 },
+                [LOW_BOOTS] = { name = "Low Boots", classID = ARMOR, equipLoc = "INVTYPE_FEET", minLevel = 20 },
+                [LOW_SWORD] = { name = "Low Sword", classID = WEAPON, equipLoc = "INVTYPE_WEAPON", minLevel = 9, quality = 3 },
+            }
+
+            it("sorts tradeable gear lowest first, then by slot", function()
+                Setup({ slots = { [0] = 5 }, defs = defs, fill = { [0] = { HIGH_CAP, LOW_BOOTS, LOW_CAP, LOW_SWORD } } })
+                Sort()
+                assert.are.equal("413 411 412 410 -", bags:Show(0))
+            end)
+
+            it("leaves bound gear in slot order", function()
+                local bound = { bound = true }
+                Setup({ slots = { [0] = 5 }, defs = defs,
+                    fill = { [0] = { { LOW_SWORD, 1, bound }, { LOW_BOOTS, 1, bound }, { HIGH_CAP, 1, bound } } } })
+                Sort()
+                assert.are.equal("- - 410 412 413", bags:Show(0))
+            end)
+
+            it("covers Warbound gear", function()
+                local warbound = { bound = true, warbound = true }
+                Setup({ slots = { [0] = 4 }, defs = defs,
+                    fill = { [0] = { { HIGH_CAP, 1, warbound }, LOW_BOOTS, { LOW_SWORD, 1, warbound } } } })
+                Sort()
+                assert.are.equal("413 412 410 -", bags:Show(0))
+            end)
+
+            it("covers bound gear when Bound Gear is off", function()
+                local bound = { bound = true }
+                Setup({ slots = { [0] = 4 }, defs = defs, saved = { splitBound = false },
+                    fill = { [0] = { { HIGH_CAP, 1, bound }, LOW_BOOTS, { LOW_SWORD, 1, bound } } } })
+                Sort()
+                assert.are.equal("413 412 410 -", bags:Show(0))
+            end)
+
+            it("reads the level of each copy from its link", function()
+                Setup({ slots = { [0] = 4 }, defs = defs,
+                    fill = { [0] = { { LOW_CAP, 1, { link = "a", minLevel = 40 } }, LOW_BOOTS,
+                        { LOW_CAP, 1, { link = "b", minLevel = 10 } } } } })
+                Sort()
+                assert.are.equal("411 412 411 -", bags:Show(0))
+                assert.are.equal("b", bags.contents[0][1].link)
+            end)
+
+            it("places gear whose data loads during the sort", function()
+                local late = { [HIGH_CAP] = defs[HIGH_CAP], [LOW_CAP] = defs[LOW_CAP], [LOW_SWORD] = defs[LOW_SWORD],
+                    [LOW_BOOTS] = { name = "Low Boots", classID = ARMOR, equipLoc = "INVTYPE_FEET", minLevel = 20, infoAt = 3 } }
+                local fill = Numbered(30, 1, -1)
+                for _, id in ipairs({ HIGH_CAP, LOW_BOOTS, LOW_CAP, LOW_SWORD }) do table.insert(fill, 1, id) end
+                Setup({ slots = { [0] = 34 }, defs = late, fill = { [0] = fill } })
+                Sort()
+                assert.is_truthy(bags:Show(0):find("413 411 412 410$"), bags:Show(0))
+            end)
+        end)
+
         it("breaks ties by quality, item level, name, ID, then stack size", function()
             Setup({
                 slots = { [0] = 8 },
