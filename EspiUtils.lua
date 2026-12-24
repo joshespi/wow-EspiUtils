@@ -14,39 +14,54 @@ local function HasSpells(t)
     return false
 end
 
--- Standalone addons this one replaced. Running both would double-hook the same
--- buttons and bag frames, so a module stays off while its old addon is enabled.
--- handler: the module's command handler (the TOC loads the modules before this file).
--- db: the old addon's saved variable; hasData: whether a module table holds real settings.
-local LEGACY = {
-    bags = { addon = "EspiBagRules", title = "Bag Rules", handler = EspiUtils.HandleBagsCommand,
-        db = "EspiBagRulesDB", hasData = HasEntries },
-    keep = { addon = "KeepBagsOpen", title = "Keep Bags Open", handler = EspiUtils.HandleKeepBagsCommand,
-        db = "KeepBagsOpenDB", hasData = HasEntries },
-    mouseover = { addon = "MouseoverMacros", title = "Mouseover Macros", handler = EspiUtils.HandleMouseoverCommand,
-        db = "MouseoverMacrosDB", hasData = HasSpells },
+-- Every module, in init order (the TOC loads the module files before this one).
+-- key: also its settings page, where it has one. title: for the messages about a module that is
+-- off; plural: the title takes "are". init(store): starts it. store: the saved table init gets,
+-- "settings" (this character) or "account"; nil: none.
+-- legacy: the standalone addon this module replaced. Running both would double-hook the same
+-- buttons and bag frames, so the module stays off while the old addon is enabled, and init gets
+-- the module's own table, store[key]. addon: the old addon's name; db: its saved variable;
+-- hasData: whether a module table holds real settings.
+local MODULES = {
+    { key = "food", title = "The food reminder", init = EspiUtils.InitializeFood, store = "settings" },
+    { key = "timed", title = "Timed reminders", plural = true, init = EspiUtils.InitializeTimedReminders,
+        store = "settings" },
+    { key = "rebuff", title = "Rebuff reminders", plural = true, init = EspiUtils.InitializeRebuff,
+        store = "settings" },
+    { key = "bags", title = "Bag Rules", init = EspiUtils.InitBagRules, store = "account",
+        legacy = { addon = "EspiBagRules", db = "EspiBagRulesDB", hasData = HasEntries } },
+    { key = "keep", title = "Keep Bags Open", init = EspiUtils.InitKeepBagsOpen, store = "settings",
+        legacy = { addon = "KeepBagsOpen", db = "KeepBagsOpenDB", hasData = HasEntries } },
+    { key = "quests", title = "Quest sort", init = EspiUtils.InitializeQuestSort, store = "settings" },
+    { key = "materials", title = "Materials", plural = true, init = EspiUtils.InitializeMaterials,
+        store = "settings" },
+    { key = "mouseover", title = "Mouseover Macros", init = EspiUtils.InitMouseover, store = "account",
+        legacy = { addon = "MouseoverMacros", db = "MouseoverMacrosDB", hasData = HasSpells } },
+    { key = "bewsh", title = "Boosh", init = EspiUtils.InitializeBewsh, store = "account" },
+    { key = "minimap", title = "The minimap button", init = EspiUtils.InitMinimapButton, store = "account" },
+    { key = "options", title = "The settings window",
+        init = function() EspiUtils.InitializeOptions() end },
 }
+local MODULE = {} -- key -> its entry in MODULES
+for _, module in ipairs(MODULES) do MODULE[module.key] = module end
+
+-- After loading, every module has one of these. ready: key -> true once init has run.
+-- offReason: key -> why it is off, "legacy" (the old addon is enabled) or "error" (init failed).
 EspiUtils.ready = {}
--- key -> why a legacy-replacing module is off: "legacy" (the old addon is enabled) or "error"
 EspiUtils.offReason = {}
 
--- A failing feature must not stop the rest of the addon from loading. Returns whether init ran.
-local function Start(title, init, ...)
-    if xpcall(init, geterrorhandler(), ...) then return true end
-    Print(("%s failed to start. See the error above."):format(title))
-    return false
-end
-
--- Why a legacy-replacing module is off, for chat and its options page.
+-- Why a module is off, for chat and its options page.
 function EspiUtils.ModuleOffText(key)
-    if EspiUtils.offReason[key] == "error" then
-        return "it failed to start. /reload, and report the error if it comes back."
+    if EspiUtils.offReason[key] == "legacy" then
+        return ("disable the old %s addon in the AddOns list and /reload."):format(MODULE[key].legacy.addon)
     end
-    return ("disable the old %s addon in the AddOns list and /reload."):format(LEGACY[key].addon)
+    return (MODULE[key].plural and "they" or "it")
+        .. " failed to start. /reload, and report the error if it comes back."
 end
 
-local function PrintModuleOff(key)
-    Print(("%s is off: %s"):format(LEGACY[key].title, EspiUtils.ModuleOffText(key)))
+function EspiUtils.PrintModuleOff(key)
+    local module = MODULE[key]
+    Print(("%s %s off: %s"):format(module.title, module.plural and "are" or "is", EspiUtils.ModuleOffText(key)))
 end
 
 local function LegacyEnabled(name)
@@ -63,14 +78,14 @@ local function LegacyEnabled(name)
     return ok and enabled
 end
 
--- One-time copy of an old addon's saved variable into store[key]. WoW only loads
+-- One-time copy of an old addon's saved variable into store[module.key]. WoW only loads
 -- that variable while the old addon is loaded, or from this addon's own saved
 -- file (the TOC lists it too) once both were loaded in an earlier session. So it
 -- is retried on every load until there is something to copy or the module
 -- already has its own settings.
-local function Migrate(key, store)
+local function Migrate(module, store)
     EspiUtils.SubTable(store, "migrated")
-    local legacy = LEGACY[key]
+    local key, legacy = module.key, module.legacy
     local current = store[key]
     if type(current) ~= "table" then
         current = nil
@@ -79,7 +94,7 @@ local function Migrate(key, store)
         local old = _G[legacy.db]
         if not (current and legacy.hasData(current)) and type(old) == "table" and next(old) ~= nil then
             current = CopyTable(old)
-            Print(("%s: settings copied from %s."):format(legacy.title, legacy.addon))
+            Print(("%s: settings copied from %s."):format(module.title, legacy.addon))
         end
         if current and legacy.hasData(current) then
             store.migrated[key] = true
@@ -89,36 +104,29 @@ local function Migrate(key, store)
     return store[key]
 end
 
--- store[key] holds the module's settings. Nothing is created or copied while the
--- old addon is enabled: its saved data is only complete once it has run.
-local function InitModule(key, init, store)
-    if LegacyEnabled(LEGACY[key].addon) then
-        EspiUtils.offReason[key] = "legacy"
-        PrintModuleOff(key)
-        return
+-- Starts one module and records the outcome in ready or offReason. A failing one must not stop
+-- the rest of the addon from loading. stores: the saved tables by MODULES' store names.
+local function InitModule(module, stores)
+    local key, store = module.key, stores[module.store]
+    if module.legacy then
+        -- Nothing is created or copied while the old addon is enabled: its saved data is only
+        -- complete once it has run.
+        if LegacyEnabled(module.legacy.addon) then
+            EspiUtils.offReason[key] = "legacy"
+            EspiUtils.PrintModuleOff(key)
+            return
+        end
+        store = Migrate(module, store)
     end
-    if Start(LEGACY[key].title, init, Migrate(key, store)) then
+    if xpcall(module.init, geterrorhandler(), store) then
         EspiUtils.ready[key] = true
     else
         EspiUtils.offReason[key] = "error"
+        Print(("%s failed to start. See the error above."):format(module.title))
     end
 end
 
 -- Commands ----------------------------------------------------------------------
-
-local function RunModule(key, message)
-    if not EspiUtils.ready[key] then
-        PrintModuleOff(key)
-        return
-    end
-    LEGACY[key].handler(message)
-end
-
--- The legacy modules' handlers take the raw text after the command word, as their own
--- slash commands always have.
-local function Legacy(key)
-    return function(_, _, rest) RunModule(key, rest) end
-end
 
 local function GetVersion()
     local get = C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetadata
@@ -159,9 +167,11 @@ end
 -- /espiutils <word> ..., in help order. names: the words that run it. run(action, value, rest, word):
 -- action is the lowercased second word, value the text after it, rest the text after the command
 -- word. usage: its help line, after "/espiutils ". options: the settings page that
--- "/espiutils <word> options" (or config) opens.
+-- "/espiutils <word> options" (or config) opens. module: the MODULES key that has to be ready
+-- for the command to run; nil: the options one, if any. The handlers can assume it is.
 local COMMANDS = {
-    { names = { "options", "config", "settings" }, usage = "(or /espi) options - open the settings",
+    { names = { "options", "config", "settings" }, module = "options",
+        usage = "(or /espi) options - open the settings",
         run = function() EspiUtils.OpenOptions() end },
     { names = { "food" }, usage = "food [on | off | status | lead <seconds> | test]", options = "food",
         run = function(action, value) EspiUtils.HandleFoodCommand(action, value) end },
@@ -172,9 +182,10 @@ local COMMANDS = {
         run = function(action, value, _, word) EspiUtils.HandleTimedReminderCommand(word, action, value) end },
     { names = { "move" }, usage = "move [reset] - move and resize the alert banner (shared by all characters)",
         run = HandleMove },
-    { names = { "minimap" }, usage = "minimap [show | hide | reset] - the minimap button",
+    { names = { "minimap" }, module = "minimap", usage = "minimap [show | hide | reset] - the minimap button",
         run = HandleMinimap },
-    { names = { "bags", "bag" }, options = "bags", run = Legacy("bags"),
+    { names = { "bags", "bag" }, options = "bags",
+        run = function(_, _, rest) EspiUtils.HandleBagsCommand(rest) end,
         usage = "bags [sort | stop | preview | on | off | log | debug | probe | help] - help lists the group toggles" },
     { names = { "quests", "quest" }, options = "quests",
         usage = "quests [on | off | status | sort | keepeasy | order [low | high]] - sort the quest tracker by level",
@@ -182,9 +193,11 @@ local COMMANDS = {
     { names = { "mats", "materials" }, options = "materials",
         usage = "mats [count | add [count] | list | clear | on | off | status | panel] - raw materials of the selected recipe or the craft list",
         run = function(action, value) EspiUtils.HandleMaterialsCommand(action, value) end },
-    { names = { "keep", "keepbags" }, options = "keep", run = Legacy("keep"),
+    { names = { "keep", "keepbags" }, options = "keep",
+        run = function(_, _, rest) EspiUtils.HandleKeepBagsCommand(rest) end,
         usage = "keep [on | off | status | blocked | blocked clear]" },
-    { names = { "mouseover", "mo" }, options = "mouseover", run = Legacy("mouseover"),
+    { names = { "mouseover", "mo" }, options = "mouseover",
+        run = function(_, _, rest) EspiUtils.HandleMouseoverCommand(rest) end,
         usage = "mouseover [add | harm | del | list | sync] <spells>" },
     { names = { "boosh", "bewsh" }, options = "bewsh",
         usage = "boosh (or bewsh) " .. EspiUtils.Bewsh.Usage .. " - level-up notification",
@@ -212,7 +225,13 @@ local function Run(word, rest)
     end
     local action, value = rest:match("^(%S*)%s*(.*)$")
     action = action:lower()
-    if command.options and (action == "options" or action == "config") then
+    local openPage = command.options and (action == "options" or action == "config")
+    local key = openPage and "options" or command.module or command.options
+    if key and not EspiUtils.ready[key] then
+        EspiUtils.PrintModuleOff(key)
+        return
+    end
+    if openPage then
         EspiUtils.OpenOptions(command.options)
         return
     end
@@ -324,16 +343,6 @@ events:SetScript("OnEvent", function(self, _, name)
 
     EspiUtils.InitGeneral(EspiUtils.SubTable(account, "general"))
     EspiUtils.Banner.Init(account)
-    Start("The food reminder", EspiUtils.InitializeFood, settings)
-    Start("Timed reminders", EspiUtils.InitializeTimedReminders, settings)
-    Start("Rebuff reminders", EspiUtils.InitializeRebuff, settings)
-
-    InitModule("bags", EspiUtils.InitBagRules, account)
-    InitModule("keep", EspiUtils.InitKeepBagsOpen, settings)
-    Start("Quest sort", EspiUtils.InitializeQuestSort, settings)
-    Start("Materials", EspiUtils.InitializeMaterials, settings)
-    InitModule("mouseover", EspiUtils.InitMouseover, account)
-    Start("Boosh", EspiUtils.InitializeBewsh, account)
-    Start("The minimap button", EspiUtils.InitMinimapButton, account)
-    Start("The settings window", EspiUtils.InitializeOptions)
+    local stores = { settings = settings, account = account }
+    for _, module in ipairs(MODULES) do InitModule(module, stores) end
 end)

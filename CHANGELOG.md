@@ -1,5 +1,13 @@
 ﻿# Changelog
 
+## 1.17.4
+
+- Bag sort puts an item whose data or tooltip loads late, such as conjured food, in the right group during the same sort.
+- Bag sort sorts in items that arrive while it runs, including a stack that lands in a slot a merge just emptied.
+- Depositing reagents skips bags set to "Ignore this bag".
+- `/espiutils mouseover sync` keeps renamed copies of a listed spell's macro instead of deleting them.
+- When a part of the addon fails to start, its commands and settings page say so instead of raising more errors.
+
 ## 1.17.3
 
 - Bag sort and depositing reagents work on clients that have no reagent bag.

@@ -1,0 +1,340 @@
+-- Unit specs for Reminder.lua, run with: busted spec/reminder_spec.lua
+-- A fake banner records what the reminder API asks of it, and timers run only when fired.
+
+local helpers = require("helpers")
+
+local GLOBALS = { "C_Timer", "IsResting", "IsPlayerInWorld", "PlaySound", "SOUNDKIT" }
+
+describe("Reminder", function()
+    local restore, addon, w, timer
+
+    before_each(function()
+        restore = helpers.SaveGlobals(GLOBALS)
+        w = { canShow = true, canPreview = true, resting = false, inWorld = true,
+            pushes = {}, edits = {}, dismisses = {}, timers = {}, listeners = {}, queued = {} }
+        timer = helpers.FakeTimer()
+        _G.C_Timer = timer.C_Timer
+        function _G.C_Timer.NewTimer(delay, fn)
+            local t = { delay = delay, fn = fn }
+            function t:Cancel() self.cancelled = true end
+            w.timers[#w.timers + 1] = t
+            return t
+        end
+        _G.IsResting = function() return w.resting end
+        _G.IsPlayerInWorld = function() return w.inWorld end
+
+        local banner = {
+            CanShow = function() return w.canShow end,
+            Push = function(alert)
+                w.pushes[#w.pushes + 1] = alert
+                w.queued[alert.key] = alert
+            end,
+            Update = function(key, text)
+                if not w.queued[key] then return false end
+                w.edits[#w.edits + 1] = text
+                return true
+            end,
+            Dismiss = function(key)
+                w.dismisses[#w.dismisses + 1] = key
+                w.queued[key] = nil
+            end,
+            Preview = function(alert)
+                if not w.canPreview then return false end
+                alert.preview = true
+                w.pushes[#w.pushes + 1] = alert
+                w.queued[alert.key] = alert
+                return true
+            end,
+            OnVisibilityChanged = function(fn) w.listeners[#w.listeners + 1] = fn end,
+        }
+        addon = helpers.FakeAddon({ Banner = banner })
+        assert(loadfile("Reminder.lua"))("EspiUtils", addon)
+    end)
+    after_each(function() restore() end)
+
+    local DEFAULTS = { enabled = true, hideResting = true, lead = 120 }
+
+    -- A reminder whose evaluate returns w.text, w.icon and w.delay.
+    local function NewAPI(extra)
+        local settings = { enabled = true, hideResting = true, lead = 120 }
+        local o = {
+            key = "rebuff", command = "rebuff", label = "Rebuff", title = "Rebuff", icon = "default",
+            defaults = DEFAULTS, maxLead = 600,
+            settings = function() return settings end,
+            ready = function() return not w.unready end,
+            track = function() w.tracks = (w.tracks or 0) + 1 end,
+            evaluate = function()
+                w.evaluations = (w.evaluations or 0) + 1
+                return w.text, w.icon, w.delay
+            end,
+        }
+        for k, v in pairs(extra or {}) do o[k] = v end
+        return addon.NewBuffReminderAPI(o), o, settings
+    end
+
+    describe("NewBuffReminderAPI", function()
+        local api, settings
+
+        before_each(function()
+            local _
+            api, _, settings = NewAPI()
+            w.text, w.icon = "expires in 1:30", "spell"
+        end)
+
+        it("pushes the first alert", function()
+            api.Update()
+            assert.equals(1, #w.pushes)
+            assert.same({ key = "rebuff", title = "Rebuff", text = "expires in 1:30", icon = "spell" }, w.pushes[1])
+        end)
+
+        it("edits the countdown in place instead of pushing again", function()
+            api.Update()
+            w.text = "expires in 1:29"
+            api.Update()
+            assert.equals(1, #w.pushes)
+            assert.same({ "expires in 1:29" }, w.edits)
+        end)
+
+        it("pushes again when the icon changes", function()
+            api.Update()
+            w.icon = "other"
+            api.Update()
+            assert.equals(2, #w.pushes)
+            assert.equals("other", w.pushes[2].icon)
+            assert.same({}, w.edits)
+        end)
+
+        it("uses the default icon, and still edits in place", function()
+            w.icon = nil
+            api.Update()
+            api.Update()
+            assert.equals("default", w.pushes[1].icon)
+            assert.equals(1, #w.pushes)
+            assert.equals(1, #w.edits)
+        end)
+
+        it("pushes again when the banner no longer has the alert", function()
+            api.Update()
+            w.queued = {}
+            api.Update()
+            assert.equals(2, #w.pushes)
+        end)
+
+        it("dismisses when there is nothing to say, then pushes anew", function()
+            api.Update()
+            w.text = nil
+            api.Update()
+            assert.same({ "rebuff" }, w.dismisses)
+            w.text = "missing"
+            api.Update()
+            assert.equals(2, #w.pushes)
+        end)
+
+        it("schedules the next check, replacing the earlier timer", function()
+            w.delay = 5
+            api.Update()
+            w.delay = 0.01
+            api.Update()
+            assert.equals(5, w.timers[1].delay)
+            assert.is_true(w.timers[1].cancelled)
+            assert.equals(0.05, w.timers[2].delay)
+            w.delay, w.text = nil, "from timer"
+            w.timers[2].fn()
+            assert.same({ "expires in 1:30", "from timer" }, w.edits)
+            assert.equals(2, #w.timers)
+        end)
+
+        it("does not evaluate while hidden", function()
+            local hidden = {
+                function() settings.enabled = false end,
+                function() w.resting = true end,
+                function() w.canShow = false end,
+            }
+            for _, hide in ipairs(hidden) do
+                settings.enabled, w.resting, w.canShow = true, false, true
+                hide()
+                api.Update()
+            end
+            assert.is_nil(w.evaluations)
+            assert.equals(3, w.tracks)
+            assert.same({ "rebuff", "rebuff", "rebuff" }, w.dismisses)
+        end)
+
+        it("shows while resting with hideResting off", function()
+            w.resting = true
+            api.SetHideResting(false)
+            assert.equals(1, #w.pushes)
+        end)
+
+        it("does not track or evaluate until ready", function()
+            w.unready = true
+            api.Update()
+            assert.is_nil(w.tracks)
+            assert.is_nil(w.evaluations)
+            assert.same({ "rebuff" }, w.dismisses)
+        end)
+
+        it("collapses requested updates into one", function()
+            api.RequestUpdate()
+            api.RequestUpdate()
+            timer.Flush()
+            assert.equals(1, w.evaluations)
+        end)
+
+        it("hides on a restriction change and updates on the next frame", function()
+            api.Update()
+            api.OnRestrictionChanged()
+            assert.same({ "rebuff" }, w.dismisses)
+            assert.equals(1, w.evaluations)
+            timer.Flush()
+            assert.equals(2, w.evaluations)
+        end)
+
+        it("updates on visibility events only when the answer changes or on entering the world", function()
+            local notify = w.listeners[1]
+            notify("PLAYER_DEAD", false)
+            assert.equals(1, w.evaluations)
+            notify("PLAYER_DEAD", false)
+            assert.equals(1, w.evaluations)
+            notify("PLAYER_ENTERING_WORLD", false)
+            assert.equals(2, w.evaluations)
+            notify("PLAYER_ALIVE", true)
+            assert.equals(3, w.evaluations)
+            w.inWorld = false
+            notify("PLAYER_DEAD", false)
+            assert.equals(3, w.evaluations)
+            assert.equals(8, w.tracks) -- once per event, and once per update
+        end)
+
+        it("previews for 5 seconds, then replaces the preview with a push", function()
+            api.Update()
+            assert.is_true(api.Preview())
+            assert.equals("Preview", w.pushes[2].text)
+            assert.equals(5, w.timers[1].delay)
+            w.timers[1].fn()
+            assert.equals(3, #w.pushes)
+            assert.equals("expires in 1:30", w.pushes[3].text)
+            assert.same({}, w.edits)
+        end)
+
+        it("refuses a preview the banner or module blocks", function()
+            w.canPreview = false
+            assert.is_false(api.Preview())
+            local blocked = NewAPI({ canPreview = function() return false end })
+            w.canPreview = true
+            assert.is_false(blocked.Preview())
+            assert.equals(0, #w.pushes)
+            assert.equals(0, #w.timers)
+        end)
+
+        it("accepts only a whole lead from 0 to the maximum", function()
+            for _, bad in ipairs({ -1, 601, 1.5, "60" }) do
+                assert.is_false(api.SetLead(bad))
+            end
+            assert.equals(120, settings.lead)
+            assert.is_true(api.SetLead(0))
+            assert.equals(0, settings.lead)
+            assert.is_true(api.SetLead(600))
+            assert.equals(600, settings.lead)
+        end)
+
+        it("restores the defaults", function()
+            settings.enabled, settings.hideResting, settings.lead = false, false, 5
+            api.ResetDefaults()
+            assert.same(DEFAULTS, settings)
+            assert.equals(1, #w.pushes)
+        end)
+    end)
+
+    describe("HandleReminderCommand", function()
+        local r, enabled, set, previewed
+
+        local function Run(action, value)
+            addon.messages = {}
+            addon.HandleReminderCommand(r, action, value)
+            return addon.messages
+        end
+
+        before_each(function()
+            enabled, set, previewed = true, {}, true
+            r = {
+                label = "Water", command = "water",
+                enabled = function() return enabled end,
+                setEnabled = function(on) enabled = on end,
+                preview = function() return previewed end, previewNote = ", note",
+                statusDetail = function() return "Every 30 minutes." end,
+                valueWord = "interval", valueUsage = "interval <minutes>",
+                setValue = function(n)
+                    set[#set + 1] = n or "nil"
+                    return n == 10
+                end,
+                valueSet = function(n) return "Set to " .. n .. "." end,
+                valueError = "Bad number.",
+            }
+        end)
+
+        it("turns the reminder off and on", function()
+            assert.same({ "Water reminders disabled." }, Run("off"))
+            assert.is_false(enabled)
+            assert.same({ "Water reminders enabled." }, Run("on"))
+            assert.is_true(enabled)
+        end)
+
+        it("sets the number, or says what is wrong with it", function()
+            assert.same({ "Set to 10." }, Run("interval", "10"))
+            assert.same({ "Bad number." }, Run("interval", "soon"))
+            assert.same({ 10, "nil" }, set)
+        end)
+
+        it("prints the status for no word and for status", function()
+            assert.same({ "Water reminders enabled. Every 30 minutes." }, Run(""))
+            enabled = false
+            assert.same({ "Water reminders disabled. Every 30 minutes." }, Run("status"))
+        end)
+
+        it("previews, saying when that is blocked", function()
+            assert.same({}, Run("test"))
+            previewed = false
+            assert.same({ "Preview available while alive and out of combat, note." }, Run("test"))
+        end)
+
+        it("prints the usage for anything else", function()
+            assert.same({ "Use /espiutils water [on | off | status | interval <minutes> | test]." }, Run("dance"))
+        end)
+    end)
+
+    describe("HandleBuffReminderCommand", function()
+        local o, settings
+
+        local function Run(action, value)
+            addon.messages = {}
+            addon.HandleBuffReminderCommand(o, action, value)
+            return addon.messages
+        end
+
+        before_each(function()
+            local _
+            _, o, settings = NewAPI({ statusExtra = function() return " Extra." end })
+        end)
+
+        it("reports the lead and any extra status", function()
+            assert.same({ "Rebuff reminders enabled. Expiry warning: 120 seconds. Extra." }, Run("status"))
+            settings.lead = 0
+            assert.same({ "Rebuff reminders enabled. Expiry warning: off. Extra." }, Run("status"))
+        end)
+
+        it("sets the lead", function()
+            assert.same({ "Expiry warning set to 30 seconds." }, Run("lead", "30"))
+            assert.equals(30, settings.lead)
+            assert.same({ "Missing-buff reminders only." }, Run("lead", "0"))
+            assert.same({ "Enter a whole number from 0 to 600. Use 0 for missing-buff reminders only." },
+                Run("lead", "601"))
+            assert.equals(0, settings.lead)
+        end)
+
+        it("turns the reminder off", function()
+            assert.same({ "Rebuff reminders disabled." }, Run("off"))
+            assert.is_false(settings.enabled)
+        end)
+    end)
+end)

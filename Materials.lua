@@ -427,14 +427,14 @@ local function SetPanelShown(on)
     ScheduleRefresh()
 end
 
-local attached = false
-local function AttachPanel()
-    if attached then return true end
-    if InCombatLockdown() then return false end
+local function GetSchematicForm()
+    local page = _G.ProfessionsFrame and _G.ProfessionsFrame.CraftingPage
+    return page and page.SchematicForm
+end
+
+local function AttachPanel(form)
     local frame = _G.ProfessionsFrame
-    local page = frame and frame.CraftingPage
-    local form = page and page.SchematicForm
-    if not form then return false end
+    local page = frame.CraftingPage
 
     panel = CreateFrame("Frame", nil, frame, "BackdropTemplate")
     panel:SetSize(PANEL_WIDTH, 90)
@@ -504,16 +504,9 @@ local function AttachPanel()
     local box = page.CreateMultipleInputBox
     if box and box.SetValue then hooksecurefunc(box, "SetValue", ScheduleRefresh) end
 
-    attached = true
     UpdateShown()
     ScheduleRefresh()
-    return true
 end
-
-local attacher = CreateFrame("Frame")
-attacher:SetScript("OnEvent", function(self)
-    if AttachPanel() then self:UnregisterAllEvents() end
-end)
 
 local events = CreateFrame("Frame")
 events:SetScript("OnEvent", function(_, event)
@@ -544,10 +537,9 @@ function EspiUtils.InitializeMaterials(settings)
     db.list = Core.SanitizeList(EspiUtils.SubTable(db, "list"))
     craftList = db.list
     if not supported then return end
-    if not AttachPanel() then
-        attacher:RegisterEvent("ADDON_LOADED")
-        attacher:RegisterEvent("PLAYER_REGEN_ENABLED")
-    end
+    -- No message when the frame is missing: the chat commands work without the panel.
+    EspiUtils.WhenFrame(GetSchematicForm, "Blizzard_Professions", AttachPanel,
+        { combat = true, missing = function() end })
     if db.enabled then Register() end
 end
 

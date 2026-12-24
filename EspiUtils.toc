@@ -3,7 +3,7 @@
 ## Notes: Well Fed, class rebuff, posture and hydration reminders, custom bag sorting, keep bags open, quest tracker sorting, a profession raw materials breakdown, mouseover macros, and a "boosh" level-up notification. /espiutils options
 ## Author: Espi
 ## X-Website: https://discord.gg/6QXzmaSjW
-## Version: 1.17.3
+## Version: 1.17.4
 ## Category: Utility
 ## IconTexture: Interface\Icons\INV_Misc_Bag_08
 ## X-Curse-Project-ID: 1819610
@@ -14,6 +14,7 @@
 ## AddonCompartmentFuncOnLeave: EspiUtils_OnCompartmentLeave
 
 Util.lua
+Core.lua
 Reminder.lua
 Banner.lua
 Food.lua

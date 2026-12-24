@@ -225,12 +225,16 @@ end
 -- no API for this: the tooltip's "Conjured Item" line is the only signal
 local conjured = {} -- itemID -> bool
 local function IsConjuredLine(text) return text == ITEM_CONJURED end
-local function IsConjured(bag, slot, itemID)
-    if conjured[itemID] == nil then
-        -- nil: not loaded; retry next pass
-        conjured[itemID] = EspiUtils.BagTooltipMatches(bag, slot, IsConjuredLine)
+-- Sets rec.partial when the tooltip hasn't loaded yet.
+local function IsConjured(bag, slot, rec)
+    local known = conjured[rec.itemID]
+    if known == nil then
+        local noAPI
+        known, noAPI = EspiUtils.BagTooltipMatches(bag, slot, IsConjuredLine)
+        conjured[rec.itemID] = known
+        if known == nil and not noAPI then rec.partial = true end
     end
-    return conjured[itemID] == true
+    return known == true
 end
 
 local FISHING_POLE = Enum.ItemWeaponSubclass and Enum.ItemWeaponSubclass.Fishingpole or 20
@@ -312,7 +316,17 @@ local function StaticInfo(itemID)
     return s
 end
 
--- reagent and profession bags use Camping, Tools, Other, Junk and Quest Items
+-- What a slot holds, as text to compare; "" when empty. Items with the same key are
+-- interchangeable.
+local function Key(link, count) return link .. ":" .. count end
+
+local function SlotKey(info)
+    if not (info and info.itemID) then return "" end
+    return Key(info.hyperlink or tostring(info.itemID), info.stackCount or 1)
+end
+
+-- reagent and profession bags use Camping, Tools, Other, Junk and Quest Items.
+-- partial is set on a record whose item data or tooltip hasn't loaded: Scan classifies it again.
 local function Classify(bag, slot, info, sets, general, rules)
     local itemID = info.itemID
     local count = info.stackCount or 1
@@ -324,7 +338,7 @@ local function Classify(bag, slot, info, sets, general, rules)
     local gear = IsGear(classID, equipLoc)
 
     local rec = {
-        itemID = itemID, link = link, count = count, key = link .. ":" .. count,
+        itemID = itemID, link = link, count = count, key = SlotKey(info),
         quality = quality, locked = info.isLocked,
         name = (info.itemName or ""):lower(),
         classID = classID or 0, subClassID = subClassID or 0,
@@ -333,6 +347,7 @@ local function Classify(bag, slot, info, sets, general, rules)
         setRank = 0,
         reagent = static.reagent == true, -- isCraftingReagent
         maxStack = static.maxStack, family = static.family or 0,
+        partial = info.quality == nil or static.reagent == nil or static.maxStack == nil,
     }
 
     if rules.hearthFirst and itemID == HEARTHSTONE_ID then
@@ -349,7 +364,7 @@ local function Classify(bag, slot, info, sets, general, rules)
         rec.section = OTHER
     elseif rules.toyGear and TOYGEAR_IDS[itemID] then
         rec.section = TOYGEAR
-    elseif rules.conjured and IsConjured(bag, slot, itemID) then
+    elseif rules.conjured and IsConjured(bag, slot, rec) then
         rec.section = CONJURED
     elseif not gear then
         rec.section = OTHER
@@ -388,25 +403,25 @@ local function Compare(a, b, rank)
 end
 
 -- One record per occupied position; empty positions stay nil (the table has holes).
--- recs and moved (optional): the previous pass's records and the set of slots it moved. Only
--- moved slots and slots whose item changed are classified again; the rest keep their record
--- with a fresh lock state. The second return is true when a slot the sort didn't move changed.
+-- recs and moved (optional): the previous pass's records and the slots it moved, each with the
+-- key the move should have left there. Only moved slots, slots whose item changed and partial
+-- records are classified again; the rest keep their record with a fresh lock state. The second
+-- return is true when a slot doesn't hold what the last pass left there, or a record was
+-- partial: the region may sort differently now.
 local function Scan(region, sets, rules, recs, moved)
-    local fresh = not recs
-    recs = recs or {}
+    recs, moved = recs or {}, moved or {}
     local changed = false
     for i = 1, region.n do
         local s = region.slots[i]
         local info = C_Container.GetContainerItemInfo(s.bag, s.slot)
-        local old = recs[i]
-        if not (info and info.itemID) then
+        local old, key = recs[i], SlotKey(info)
+        local expected = moved[s] or (old and old.key or "")
+        if key ~= expected or (old and old.partial) then changed = true end
+        if key == "" then
             recs[i] = nil
-            if old and not moved[s] then changed = true end
-        elseif old and not moved[s] and old.link == (info.hyperlink or tostring(info.itemID))
-            and old.count == (info.stackCount or 1) then
+        elseif old and not moved[s] and not old.partial and old.key == key then
             old.locked = info.isLocked
         else
-            if not fresh and not moved[s] then changed = true end
             recs[i] = Classify(s.bag, s.slot, info, sets, region.general, rules)
         end
     end
@@ -575,8 +590,9 @@ local function Done(stuck)
 end
 
 -- Swap two slots, move into an empty one, or merge (amount splits off just what
--- fits). Anything still in hand after the drop is put back in slot a.
-local function Move(a, b, amount)
+-- fits). Anything still in hand after the drop is put back in the from slot.
+local function Move(move)
+    local a, b, amount = move.from, move.to, move.amount
     if GetCursorInfo() then -- the user grabbed something
         ClearCursor()
         return nil, "something is on your cursor"
@@ -595,8 +611,7 @@ local function Move(a, b, amount)
             return nil, "an item got stuck on your cursor"
         end
     end
-    run.moved[a], run.moved[b] = true, true
-    run.budget = run.budget - 1
+    run.moved[a], run.moved[b] = move.fromKey, move.toKey
     return true
 end
 
@@ -609,33 +624,54 @@ local function PendingLocked()
     return false
 end
 
--- true once this step has issued MAX_MOVES_PER_STEP moves. Marks the pass as carried over, so
--- the next step finishes it instead of starting a new one.
-local function OutOfMoves()
-    if run.budget > 0 then return false end
-    run.carry = true
-    return true
+-- The passes below only plan. Each adds moves { from = slot, to = slot, amount = split size or
+-- nil, fromKey, toKey = the keys the two slots should hold afterwards } to a list, touching a
+-- slot at most once, and Issue sends them.
+
+-- Sends the first MAX_MOVES_PER_STEP moves of plan and returns how many, plus an error if one
+-- failed. When more remain, the next step carries this pass on (and plans the rest afresh)
+-- instead of starting a new one. onIssue(move) runs right before each move is sent.
+local function Issue(plan, onIssue)
+    run.carry = #plan > MAX_MOVES_PER_STEP
+    for i = 1, math.min(#plan, MAX_MOVES_PER_STEP) do
+        local move = plan[i]
+        onIssue(move)
+        local ok, err = Move(move)
+        if not ok then return i - 1, err end
+    end
+    return math.min(#plan, MAX_MOVES_PER_STEP)
 end
 
--- earliest stack to merge into and a later one to pick up, skipping pairs already tried
+local function RememberMerge(move) run.sentMerges[#run.sentMerges + 1] = move end
+
+-- Marks the merges of the last step that the game refused, by slot pair: run.tried[to][from],
+-- where to is always the earlier slot. Stacks that swap instead of merging would otherwise be
+-- tried forever. A merge that worked isn't marked: a new stack may land in the slot it emptied.
+local function MarkRefusedMerges()
+    local tried = run.tried
+    for _, move in ipairs(run.sentMerges) do
+        local to = move.to
+        if SlotKey(C_Container.GetContainerItemInfo(to.bag, to.slot)) ~= move.toKey then
+            tried[to] = tried[to] or {}
+            tried[to][move.from] = true
+        end
+    end
+    run.sentMerges = {}
+end
+
+-- earliest stack to merge into and a later one to pick up, skipping pairs the game refused
 local function PickPair(region, g)
     for a = 1, #g - 1 do
+        local tried = run.tried[region.slots[g[a]]]
         for b = #g, a + 1, -1 do
-            local dst, src = region.slots[g[a]], region.slots[g[b]]
-            -- bag * 1000 + slot fits well inside 100000, so each pair gets its own number.
-            local id = (src.bag * 1000 + src.slot) * 100000 + dst.bag * 1000 + dst.slot
-            if not run.tried[id] then
-                run.tried[id] = true
-                return g[b], g[a]
-            end
+            if not (tried and tried[region.slots[g[b]]]) then return g[b], g[a] end
         end
     end
 end
 
--- one merge per item per pass; returns the merges issued.
+-- Plans one merge per item.
 -- Grouped by link, not itemID: the same item with different links may not stack.
-local function MergeRegion(region, recs)
-    if OutOfMoves() then return 0 end -- an earlier region used up this step's moves
+local function PlanMerges(region, recs, plan)
     local groups, order = {}, {}
     for i = 1, region.n do
         local r = recs[i]
@@ -644,7 +680,7 @@ local function MergeRegion(region, recs)
             if max and r.count < max then
                 local g = groups[r.link]
                 if not g then
-                    g = { max = max }
+                    g = { max = max, link = r.link }
                     groups[r.link] = g
                     order[#order + 1] = g
                 end
@@ -653,19 +689,16 @@ local function MergeRegion(region, recs)
         end
     end
 
-    local moves = 0
     for _, g in ipairs(order) do
-        if OutOfMoves() then break end -- the rest merge next step
         local si, di = PickPair(region, g)
         if si then
-            local room = g.max - recs[di].count
-            local amount = recs[si].count > room and room or nil
-            local ok, err = Move(region.slots[si], region.slots[di], amount)
-            if not ok then return moves, err end
-            moves = moves + 1
+            local have, add = recs[di].count, recs[si].count
+            local sent = math.min(add, g.max - have)
+            plan[#plan + 1] = { from = region.slots[si], to = region.slots[di],
+                amount = sent < add and sent or nil,
+                fromKey = sent < add and Key(g.link, add - sent) or "", toKey = Key(g.link, have + sent) }
         end
     end
-    return moves
 end
 
 -- Per key, the unlocked slots holding it that aren't already where they belong, in slot order.
@@ -696,39 +729,37 @@ local function TakeSource(sources, used, key)
     end
 end
 
--- swaps each wrong position into place, touching a slot at most once.
--- Returns the moves issued, an error, and the locked items that are out of place.
+-- Plans the swaps that put each wrong position right. Returns how many locked items are out of
+-- place.
 -- Swaps keep the region's set of records, so its desired layout is kept until a merge, a fill
 -- or an outside change (Step clears region.des).
-local function OrderRegion(region, recs)
-    -- An earlier region used up this step's moves. Skip building the layout and sources; this
-    -- step already issued moves, so the zero stuck count is never read (Done needs no moves).
-    if OutOfMoves() then return 0, nil, 0 end
+local function PlanOrder(region, recs, plan)
     region.des = region.des or BuildDesired(region, recs, run.layout)
     local des = region.des
     local sources = Sources(region, recs, des)
-    local used, moves, stuck = {}, 0, 0
+    local used, stuck = {}, 0
     for i = 1, region.n do
         local want, have = des[i], recs[i]
-        if have and have.locked and not (want and want.key == have.key) then
+        local wrong = not (want and have and want.key == have.key)
+        if have and have.locked and wrong then
             stuck = stuck + 1
-        end
-        if want and not used[i] and not (have and have.key == want.key) then
-            -- out of moves: the rest go next step. stuck is only read when no moves were issued
-            -- (Done), and then the budget wasn't touched, so the early stop never skews it
-            if OutOfMoves() then break end
-            local j = not (have and have.locked) and TakeSource(sources, used, want.key)
+        elseif want and wrong and not used[i] then
+            local j = TakeSource(sources, used, want.key)
             if j then
-                local ok, err = Move(region.slots[j], region.slots[i])
-                if not ok then return moves, err end
-                moves = moves + 1
+                plan[#plan + 1] = { from = region.slots[j], to = region.slots[i],
+                    fromKey = have and have.key or "", toKey = want.key,
+                    fromIndex = j, toIndex = i, want = want, have = have }
                 used[i], used[j] = true, true
-                Debug("  move %d->%d: %s [sec %d, set %d, ilvl %d] (had %s)",
-                    j, i, want.link, want.section, want.setRank, want.ilvl, have and have.link or "empty")
             end
         end
     end
-    return moves, nil, stuck
+    return stuck
+end
+
+local function DebugOrder(move)
+    local want, have = move.want, move.have
+    Debug("  move %d->%d: %s [sec %d, set %d, ilvl %d] (had %s)", move.fromIndex, move.toIndex,
+        want.link, want.section, want.setRank, want.ilvl, have and have.link or "empty")
 end
 
 -- does the item belong in this special bag? Profession bags (family ~= 0) take their own item
@@ -743,38 +774,39 @@ local function FitsBag(region, r)
     return region.reagent and r.reagent
 end
 
--- items in the general bags move into free slots of a reagent or profession bag they fit (like
--- Blizzard's sort); the merge and order passes then work inside that bag. Each source slot is
--- tried once per sort, so an item the bag refuses can't loop. Returns the moves issued.
-local function FillSpecialBags(snaps)
+-- Plans moves from the general bags into free slots of a reagent or profession bag the item fits
+-- (like Blizzard's sort); the merge and order passes then work inside that bag. Each source slot
+-- is tried once per item and sort, so an item the bag refuses can't loop.
+local function PlanFills(snaps, plan)
     -- BuildRegions puts the general region first when there is one
     local general, gsnap = run.regions[1], snaps[1]
-    if not general.general then return 0 end
+    if not general.general then return end
 
-    local moves = 0
+    local planned = {} -- general positions already in this plan, for another special bag
     for ri = 2, #run.regions do
         local special, rsnap, free = run.regions[ri], snaps[ri], 1
         for i = 1, general.n do
-            if OutOfMoves() then return moves end -- the rest move next step
             local r = gsnap[i]
-            if r and not r.locked and FitsBag(special, r) then
+            if r and not r.locked and not planned[i] and FitsBag(special, r) then
                 local s = general.slots[i]
-                -- numeric like PickPair's: no string garbage per candidate every step.
-                -- itemIDs stay well under 1e7, and the product fits a double exactly.
+                -- Numeric: no string garbage per candidate every step. itemIDs stay well under
+                -- 1e7, and the product fits a double exactly.
                 local id = (s.bag * 1000 + s.slot) * 1e7 + r.itemID
                 if not run.fillTried[id] then
                     while free <= special.n and rsnap[free] do free = free + 1 end
                     if free > special.n then break end
-                    run.fillTried[id] = true
-                    local ok, err = Move(s, special.slots[free])
-                    if not ok then return moves, err end
-                    moves = moves + 1
+                    plan[#plan + 1] = { from = s, to = special.slots[free], id = id,
+                        fromKey = "", toKey = r.key }
+                    planned[i] = true
                     free = free + 1
                 end
             end
         end
     end
-    return moves
+end
+
+local function MarkFill(move)
+    run.fillTried[move.id] = true
 end
 
 local function Step()
@@ -801,21 +833,21 @@ local function Step()
         end
         run.passes = run.passes + 1
     end
-    run.carry, run.budget = false, MAX_MOVES_PER_STEP
 
-    -- Records carry over between passes; only what moved or changed is read again.
-    local snaps, merged = run.snaps, 0
+    MarkRefusedMerges()
+
+    -- Records carry over between passes; only what moved, changed or hadn't loaded is read again.
+    local snaps = run.snaps
     for i, region in ipairs(run.regions) do
         local changed
         snaps[i], changed = Scan(region, run.sets, run.rules, snaps[i], moved)
         if changed or run.reshaped then region.des = nil end
     end
     run.reshaped = false
-    for i, region in ipairs(run.regions) do
-        local n, err = MergeRegion(region, snaps[i])
-        if err then return Stop(err) end
-        merged = merged + n
-    end
+    local plan = {}
+    for i, region in ipairs(run.regions) do PlanMerges(region, snaps[i], plan) end
+    local merged, err = Issue(plan, RememberMerge)
+    if err then return Stop(err) end
     if merged > 0 then -- let the merges land, then re-snapshot
         run.reshaped = true -- counts changed: rebuild the desired layouts
         run.merges = run.merges + merged
@@ -823,8 +855,10 @@ local function Step()
         return
     end
 
-    local filled, ferr = FillSpecialBags(snaps)
-    if ferr then return Stop(ferr) end
+    PlanFills(snaps, plan) -- plan is empty: nothing to merge
+    local filled
+    filled, err = Issue(plan, MarkFill)
+    if err then return Stop(err) end
     if filled > 0 then -- let the moves land, then re-snapshot
         run.reshaped = true -- items changed region
         run.moves = run.moves + filled
@@ -832,12 +866,13 @@ local function Step()
         return
     end
 
-    local ordered, stuck = 0, 0
+    local stuck = 0
     for i, region in ipairs(run.regions) do
-        local n, err, s = OrderRegion(region, snaps[i])
-        if err then return Stop(err) end
-        ordered, stuck = ordered + n, stuck + s
+        stuck = stuck + PlanOrder(region, snaps[i], plan)
     end
+    local ordered
+    ordered, err = Issue(plan, DebugOrder)
+    if err then return Stop(err) end
     -- no moves issued: anything still out of place is a locked item
     if ordered == 0 then return Done(stuck) end
     run.moves = run.moves + ordered
@@ -930,7 +965,7 @@ local function Sort(onDone)
         onDone = onDone,
         regions = regions, sets = BuildSets(), layout = SortLayout(), rules = rules,
         passes = 0, steps = 0, moves = 0, merges = 0,
-        tried = {}, fillTried = {}, moved = {}, snaps = {}, start = GetTime(),
+        sentMerges = {}, tried = {}, fillTried = {}, moved = {}, snaps = {}, start = GetTime(),
     }
     run.ticker = C_Timer.NewTicker(STEP_INTERVAL, Tick)
 end
@@ -1046,11 +1081,12 @@ end
 
 local bankOpen = false
 
--- sends every unlocked crafting reagent in the bags to the bank; returns how many were sent
+-- sends every unlocked crafting reagent in the bags to the bank, except from bags set to
+-- "Ignore this bag"; returns how many were sent
 local function DepositReagents()
     local sent = 0
     for bag = Enum.BagIndex.Backpack, EspiUtils.LAST_BAG do
-        for slot = 1, EspiUtils.NumSlots(bag) do
+        for slot = 1, Ignored(bag) and 0 or EspiUtils.NumSlots(bag) do
             local info = C_Container.GetContainerItemInfo(bag, slot)
             if info and not info.isLocked and StaticInfo(info.itemID).reagent then
                 C_Container.UseContainerItem(bag, slot, nil, Enum.BankType and Enum.BankType.Character)

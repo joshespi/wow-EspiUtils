@@ -88,6 +88,14 @@ local function NewEditBox(parent, width, x, y)
     return box
 end
 
+-- A standard push button. The caller anchors it; text may be set later.
+local function NewButton(parent, width, height, text)
+    local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    button:SetSize(width, height)
+    if text then button:SetText(text) end
+    return button
+end
+
 local function AddNote(panel, text)
     local fs = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
     fs:SetPoint("TOPLEFT", 16, panel.y)
@@ -194,10 +202,8 @@ end
 local function AddButtons(panel, specs)
     local x = 16
     for _, spec in ipairs(specs) do
-        local button = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-        button:SetSize(spec.width or 130, 22)
+        local button = NewButton(panel, spec.width or 130, 22, spec.label)
         button:SetPoint("TOPLEFT", x, panel.y)
-        button:SetText(spec.label)
         button:SetScript("OnClick", spec.onClick)
         Tooltip(button, spec.tip)
         x = x + (spec.width or 130) + 8
@@ -214,10 +220,6 @@ local function AddDefaults(panel, reset)
     end
     panel.outer.reset = run
     AddButtons(panel, { { label = "Reset to defaults", width = 140, onClick = run } })
-end
-
-local function ModuleOff(panel, key)
-    AddNote(panel, "|cffff6060Off:|r " .. EspiUtils.ModuleOffText(key))
 end
 
 local MOVE_BUTTON = {
@@ -239,6 +241,21 @@ local function PreviewButton(preview, label, width, tip)
 end
 
 -- Pages ----------------------------------------------------------------------
+
+-- Runs build(panel), which can assume the module is ready. While it is off, only says why.
+local function BuildIfReady(panel, key, build)
+    if EspiUtils.ready[key] then return build(panel) end
+    AddNote(panel, "|cffff6060Off:|r " .. EspiUtils.ModuleOffText(key))
+end
+
+local function BuildMinimap(panel)
+    local minimap = EspiUtils.MinimapButton
+    AddCheck(panel, "Show minimap button", "Click it to open these settings. Drag it to move it around the minimap.",
+        function() return not minimap.GetSettings().hide end, minimap.SetShown)
+    AddButtons(panel, {
+        { label = "Reset position", width = 120, onClick = minimap.ResetPosition },
+    })
+end
 
 -- Registered after the subpages, so its page list comes from their titles.
 local function BuildMain(panel)
@@ -268,12 +285,7 @@ local function BuildMain(panel)
           end },
     })
     AddHeader(panel, "Minimap button")
-    local minimap = EspiUtils.MinimapButton
-    AddCheck(panel, "Show minimap button", "Click it to open these settings. Drag it to move it around the minimap.",
-        function() return not minimap.GetSettings().hide end, minimap.SetShown)
-    AddButtons(panel, {
-        { label = "Reset position", width = 120, onClick = minimap.ResetPosition },
-    })
+    BuildIfReady(panel, "minimap", BuildMinimap)
     AddHeader(panel, "Feature requests and bug reports")
     AddNote(panel, "Join the Discord (click the box, Ctrl+C to copy, paste into your browser):")
     AddCopyBox(panel, DISCORD_URL, 300)
@@ -327,11 +339,11 @@ local function BuildTimed(panel)
         local command = definition.command
         AddHeader(panel, definition.title)
         AddCheck(panel, "Enabled", nil,
-            function() local s = EspiUtils.Timed.Get(command) return s and s.enabled end,
+            function() return EspiUtils.Timed.Get(command).enabled end,
             function(on) EspiUtils.Timed.SetEnabled(command, on) end)
         AddNumber(panel, "Interval (minutes)",
             1, EspiUtils.Timed.MAX_MINUTES,
-            function() local s = EspiUtils.Timed.Get(command) return s and s.minutes end,
+            function() return EspiUtils.Timed.Get(command).minutes end,
             function(v) return EspiUtils.Timed.SetMinutes(command, v) end)
         AddButtons(panel, {
             PreviewButton(function() return EspiUtils.Timed.Test(command) end),
@@ -505,7 +517,6 @@ local function AddBagOrder(panel, bags)
 end
 
 local function BuildBags(panel)
-    if not EspiUtils.ready.bags then return ModuleOff(panel, "bags") end
     AddNote(panel, "Drag groups to set their order. Top starts at the first slot and Bottom ends at the last. Shift-click Clean Up for Blizzard's sort.")
     local bags = EspiUtils.Bags
     AddChecks(panel, bags.GetSettings, function(key, on) bags.GetSettings()[key] = on end, {
@@ -523,7 +534,6 @@ end
 
 local function BuildKeep(panel)
     AddNote(panel, "Reopens bags when the game closes them. Bags you close yourself stay closed.")
-    if not EspiUtils.ready.keep then return ModuleOff(panel, "keep") end
     local keep = EspiUtils.Keep
     AddSettingCheck(panel, "Keep bags open", "Turning it on keeps whatever bags are open right now.",
         keep, "enabled", keep.SetEnabled)
@@ -602,9 +612,91 @@ local function BuildBewsh(panel)
     AddButtons(panel, storyButtons)
 end
 
+-- The "Pick spells" window: the spellbook with a search box. mo.Add takes the
+-- picked spell, then onAdded runs. Call picker.refresh() whenever it is shown.
+local function CreateSpellPicker(mo, onAdded)
+    local picker = CreateFrame("Frame", "EspiUtilsSpellPicker", UIParent, "BasicFrameTemplateWithInset")
+    picker:SetSize(380, 440)
+    picker:SetPoint("CENTER")
+    picker:SetFrameStrata("DIALOG")
+    picker:SetMovable(true)
+    picker:EnableMouse(true)
+    picker:RegisterForDrag("LeftButton")
+    picker:SetScript("OnDragStart", picker.StartMoving)
+    picker:SetScript("OnDragStop", picker.StopMovingOrSizing)
+    picker.TitleText:SetText("Pick spells")
+    table.insert(UISpecialFrames, "EspiUtilsSpellPicker")
+
+    local search = NewEditBox(picker, 330, 18, -34)
+
+    local scroll = CreateFrame("ScrollFrame", nil, picker, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 12, -62)
+    scroll:SetPoint("BOTTOMRIGHT", -32, 10)
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(320, 1)
+    scroll:SetScrollChild(content)
+
+    local ROW = 26
+    local prow = {}
+    local none = content:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+    none:SetPoint("TOPLEFT", 4, -6)
+    none:SetWidth(310)
+    none:SetJustifyH("LEFT")
+    local function makePickRow(i)
+        local row = CreateFrame("Frame", nil, content)
+        row:SetSize(320, ROW)
+        row:SetPoint("TOPLEFT", 0, -(i - 1) * ROW)
+        row.icon = row:CreateTexture(nil, "ARTWORK")
+        row.icon:SetSize(20, 20)
+        row.icon:SetPoint("LEFT", 2, 0)
+        row.hostile = NewButton(row, 56, 22, "Hostile")
+        row.hostile:SetPoint("RIGHT", -2, 0)
+        row.friendly = NewButton(row, 56, 22, "Friendly")
+        row.friendly:SetPoint("RIGHT", row.hostile, "LEFT", -2, 0)
+        row.label = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+        row.label:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
+        row.label:SetPoint("RIGHT", row.friendly, "LEFT", -4, 0)
+        row.label:SetJustifyH("LEFT")
+        local function pick(cmd)
+            return function()
+                if mo.Add(cmd, row.spell) then
+                    onAdded()
+                    picker.refresh()
+                end
+            end
+        end
+        row.friendly:SetScript("OnClick", pick("add"))
+        row.hostile:SetScript("OnClick", pick("harm"))
+        prow[i] = row
+        return row
+    end
+
+    picker.refresh = function()
+        local q = strtrim(search:GetText()):lower()
+        local n = 0
+        for _, e in ipairs(mo.GetSpellbook()) do
+            if q == "" or e.lower:find(q, 1, true) then
+                n = n + 1
+                local row = prow[n] or makePickRow(n)
+                row.spell = e.name
+                row.icon:SetTexture(e.icon)
+                row.label:SetText(e.name)
+                local shade = mo.Has(e.name) and 0.5 or 1 -- dim spells already in the list
+                row.label:SetTextColor(shade, shade, shade)
+                row:Show()
+            end
+        end
+        for i = n + 1, #prow do prow[i]:Hide() end
+        none:SetShown(n == 0)
+        none:SetText(q == "" and "No castable spells found. The spellbook can't be read on this client." or "No spells match.")
+        content:SetHeight(math.max(1, n * ROW))
+    end
+    search:SetScript("OnTextChanged", function() picker.refresh() end)
+    return picker
+end
+
 local function BuildMouseover(panel)
     AddNote(panel, "Keeps a mouseover cast macro (named \"MO <spell>\") for each spell in this class's list. The list is shared by your characters of the same class; macros are per character. Changes made in combat apply when it ends.")
-    if not EspiUtils.ready.mouseover then return ModuleOff(panel, "mouseover") end
     local mo = EspiUtils.Mouseover
 
     local box = NewEditBox(panel, 360, 22, panel.y)
@@ -628,91 +720,10 @@ local function BuildMouseover(panel)
     local function openPicker()
         if picker then
             picker:SetShown(not picker:IsShown())
-            if picker:IsShown() then picker.refresh() end
-            return
+        else
+            picker = CreateSpellPicker(mo, refreshList) -- a new frame starts shown
         end
-        picker = CreateFrame("Frame", "EspiUtilsSpellPicker", UIParent, "BasicFrameTemplateWithInset")
-        picker:SetSize(380, 440)
-        picker:SetPoint("CENTER")
-        picker:SetFrameStrata("DIALOG")
-        picker:SetMovable(true)
-        picker:EnableMouse(true)
-        picker:RegisterForDrag("LeftButton")
-        picker:SetScript("OnDragStart", picker.StartMoving)
-        picker:SetScript("OnDragStop", picker.StopMovingOrSizing)
-        picker.TitleText:SetText("Pick spells")
-        table.insert(UISpecialFrames, "EspiUtilsSpellPicker")
-
-        local search = NewEditBox(picker, 330, 18, -34)
-
-        local scroll = CreateFrame("ScrollFrame", nil, picker, "UIPanelScrollFrameTemplate")
-        scroll:SetPoint("TOPLEFT", 12, -62)
-        scroll:SetPoint("BOTTOMRIGHT", -32, 10)
-        local content = CreateFrame("Frame", nil, scroll)
-        content:SetSize(320, 1)
-        scroll:SetScrollChild(content)
-
-        local ROW = 26
-        local prow = {}
-        local none = content:CreateFontString(nil, "ARTWORK", "GameFontDisable")
-        none:SetPoint("TOPLEFT", 4, -6)
-        none:SetWidth(310)
-        none:SetJustifyH("LEFT")
-        local function makePickRow(i)
-            local row = CreateFrame("Frame", nil, content)
-            row:SetSize(320, ROW)
-            row:SetPoint("TOPLEFT", 0, -(i - 1) * ROW)
-            row.icon = row:CreateTexture(nil, "ARTWORK")
-            row.icon:SetSize(20, 20)
-            row.icon:SetPoint("LEFT", 2, 0)
-            row.hostile = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
-            row.hostile:SetSize(56, 22)
-            row.hostile:SetPoint("RIGHT", -2, 0)
-            row.hostile:SetText("Hostile")
-            row.friendly = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
-            row.friendly:SetSize(56, 22)
-            row.friendly:SetPoint("RIGHT", row.hostile, "LEFT", -2, 0)
-            row.friendly:SetText("Friendly")
-            row.label = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-            row.label:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
-            row.label:SetPoint("RIGHT", row.friendly, "LEFT", -4, 0)
-            row.label:SetJustifyH("LEFT")
-            local function pick(cmd)
-                return function()
-                    if mo.Add(cmd, row.spell) then
-                        refreshList()
-                        picker.refresh()
-                    end
-                end
-            end
-            row.friendly:SetScript("OnClick", pick("add"))
-            row.hostile:SetScript("OnClick", pick("harm"))
-            prow[i] = row
-            return row
-        end
-
-        picker.refresh = function()
-            local q = strtrim(search:GetText()):lower()
-            local n = 0
-            for _, e in ipairs(mo.GetSpellbook()) do
-                if q == "" or e.lower:find(q, 1, true) then
-                    n = n + 1
-                    local row = prow[n] or makePickRow(n)
-                    row.spell = e.name
-                    row.icon:SetTexture(e.icon)
-                    row.label:SetText(e.name)
-                    local shade = mo.Has(e.name) and 0.5 or 1 -- dim spells already in the list
-                    row.label:SetTextColor(shade, shade, shade)
-                    row:Show()
-                end
-            end
-            for i = n + 1, #prow do prow[i]:Hide() end
-            none:SetShown(n == 0)
-            none:SetText(q == "" and "No castable spells found. The spellbook can't be read on this client." or "No spells match.")
-            content:SetHeight(math.max(1, n * ROW))
-        end
-        search:SetScript("OnTextChanged", function() picker.refresh() end)
-        picker.refresh()
+        if picker:IsShown() then picker.refresh() end
     end
     -- The picker belongs to this page: close it along with the Settings window.
     panel:HookScript("OnHide", function() if picker then picker:Hide() end end)
@@ -743,18 +754,15 @@ local function BuildMouseover(panel)
         row:SetSize(PAGE_WIDTH, ROW_HEIGHT)
         row:SetPoint("TOPLEFT", 16, listTop - (i - 1) * ROW_HEIGHT)
 
-        row.remove = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
-        row.remove:SetSize(24, 22)
+        row.remove = NewButton(row, 24, 22, "X")
         row.remove:SetPoint("LEFT", 0, 0)
-        row.remove:SetText("X")
         row.remove:SetScript("OnClick", function()
             mo.Remove(row.entry.name)
             refreshList()
         end)
         Tooltip(row.remove, "Remove this spell and delete its macro.")
 
-        row.kind = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
-        row.kind:SetSize(80, 22)
+        row.kind = NewButton(row, 80, 22)
         row.kind:SetPoint("LEFT", row.remove, "RIGHT", 4, 0)
         row.kind:SetScript("OnClick", function()
             mo.SetKind(row.entry.name, row.entry.kind == "help" and "harm" or "help")
@@ -812,16 +820,21 @@ local function Register(main)
     end
 end
 
+-- A module's settings page.
+local function NewModulePage(key, title, build)
+    NewPage(key, title, function(panel) BuildIfReady(panel, key, build) end)
+end
+
 function EspiUtils.InitializeOptions()
-    NewPage("food", "Food Reminder", BuildFood)
-    NewPage("rebuff", "Class Rebuff", BuildRebuff)
-    NewPage("timed", "Timed Reminders", BuildTimed)
-    NewPage("bags", "Bag Rules", BuildBags)
-    NewPage("keep", "Keep Bags Open", BuildKeep)
-    NewPage("quests", "Quest Tracker", BuildQuests)
-    NewPage("materials", "Raw Materials", BuildMaterials)
-    NewPage("mouseover", "Mouseover Macros", BuildMouseover)
-    NewPage("bewsh", "Boosh (Level Up)", BuildBewsh)
+    NewModulePage("food", "Food Reminder", BuildFood)
+    NewModulePage("rebuff", "Class Rebuff", BuildRebuff)
+    NewModulePage("timed", "Timed Reminders", BuildTimed)
+    NewModulePage("bags", "Bag Rules", BuildBags)
+    NewModulePage("keep", "Keep Bags Open", BuildKeep)
+    NewModulePage("quests", "Quest Tracker", BuildQuests)
+    NewModulePage("materials", "Raw Materials", BuildMaterials)
+    NewModulePage("mouseover", "Mouseover Macros", BuildMouseover)
+    NewModulePage("bewsh", "Boosh (Level Up)", BuildBewsh)
     Register(NewPage("main", "Espi Utils", BuildMain))
 end
 
@@ -833,10 +846,14 @@ function EspiUtils.RefreshOptions()
     end
 end
 
--- key: "main", "food", "rebuff", "timed", "bags", "keep", "quests", "mouseover" or "bewsh"
+-- key: a page key from InitializeOptions; nil or unknown opens the main page.
 function EspiUtils.OpenOptions(key)
+    -- The minimap button and the addon compartment call this without a check of their own.
+    if not EspiUtils.ready.options then
+        EspiUtils.PrintModuleOff("options")
+        return
+    end
     local panel = pages[key] or pages.main
-    if not panel then return end
     if InCombatLockdown() then
         EspiUtils.Print("Settings can't be opened in combat.")
         return

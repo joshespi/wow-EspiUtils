@@ -144,7 +144,8 @@ function EspiUtils.InitializeTimedReminders(settings)
     end
 end
 
--- API shared by the slash command and the options screen.
+-- API shared by the slash command and the options screen. All but List and MAX_MINUTES need
+-- the module to be ready (EspiUtils.ready.timed).
 local Timed = { MAX_MINUTES = MAX_MINUTES }
 EspiUtils.Timed = Timed
 
@@ -153,13 +154,11 @@ function Timed.List()
 end
 
 function Timed.Get(command)
-    local reminder = reminders[command]
-    return reminder and reminder.settings
+    return reminders[command].settings
 end
 
 function Timed.SetEnabled(command, enabled)
     local reminder = reminders[command]
-    if not reminder then return end
     if not enabled or reminder.settings.enabled ~= enabled then
         reminder.settings.enabled = enabled
         Restart(reminder)
@@ -169,9 +168,7 @@ end
 -- Returns true when minutes was a valid whole number in range.
 function Timed.SetMinutes(command, minutes)
     local reminder = reminders[command]
-    if not reminder or not ValidMinutes(minutes) then
-        return false
-    end
+    if not ValidMinutes(minutes) then return false end
     if reminder.settings.minutes ~= minutes then
         reminder.settings.minutes = minutes
         Restart(reminder)
@@ -182,17 +179,14 @@ end
 function Timed.Reset()
     for _, definition in ipairs(definitions) do
         local reminder = reminders[definition.command]
-        if reminder then
-            EspiUtils.ApplyDefaults(reminder.settings, Defaults(definition), { overwrite = true })
-            Restart(reminder)
-        end
+        EspiUtils.ApplyDefaults(reminder.settings, Defaults(definition), { overwrite = true })
+        Restart(reminder)
     end
 end
 
 -- Returns true when the preview was shown.
 function Timed.Test(command)
     local reminder = reminders[command]
-    if not reminder then return false end
     -- A preview shows even while AFK or in an instance, and leaves the interval alone.
     local alert = CopyTable(reminder.alert)
     alert.onShow = nil
@@ -201,10 +195,6 @@ end
 
 function EspiUtils.HandleTimedReminderCommand(command, action, value)
     local reminder = reminders[command]
-    if not reminder then
-        EspiUtils.Print(("the %s reminder didn't load; /reload to try again."):format(command))
-        return
-    end
     local saved, label = reminder.settings, reminder.definition.label
     reminder.slash = reminder.slash or {
         label = label, command = command,

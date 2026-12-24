@@ -5,7 +5,7 @@
 
 local helpers = require("helpers")
 
-local GLOBALS = { "C_TradeSkillUI", "C_Item", "C_Timer", "CreateFrame", "Enum", "ProfessionsFrame",
+local GLOBALS = { "C_TradeSkillUI", "C_Item", "C_Timer", "CreateFrame", "Enum", "EventUtil", "ProfessionsFrame",
     "InCombatLockdown", "IsShiftKeyDown", "hooksecurefunc", "wipe" }
 
 -- Recipes: 1 makes Bolt Stew from 2 bolts, 2 makes Thread Soup from 1 thread, 3 has no
@@ -17,11 +17,11 @@ local REAGENTS = { [1] = { { BOLT, 2 } }, [2] = { { THREAD, 1 } }, [4] = { { THR
 local restore
 
 -- opts: list (saved craft list), intermediates (index recipe 4 as the bolt recipe),
--- noFrame (no ProfessionsFrame at all).
+-- noFrame (no ProfessionsFrame at all until t.LoadProfessions), combat (loads in combat).
 -- Returns a table with the addon, settings, ui, timer, frame, panel and helpers.
 local function Setup(opts)
     opts = opts or {}
-    local t = { shift = false, combat = false }
+    local t = { shift = false, combat = opts.combat or false }
     t.ui = helpers.FakeUI()
     t.timer = helpers.FakeTimer()
 
@@ -54,9 +54,13 @@ local function Setup(opts)
     }
     t.frame = not opts.noFrame and helpers.FakeProfessionsFrame(t.ui) or nil
     _G.ProfessionsFrame = t.frame
+    _G.EventUtil = {
+        ContinueOnAddOnLoaded = function(name, fn) t.waitsFor, t.onAddOnLoaded = name, fn end,
+    }
 
     t.addon = helpers.FakeAddon({
         SetTooltip = function() end,
+        AfterCombat = function(_, fn) t.afterCombat = fn end,
     })
     assert(loadfile("MaterialsCore.lua"))("EspiUtils", t.addon)
     assert(loadfile("Materials.lua"))("EspiUtils", t.addon)
@@ -70,7 +74,18 @@ local function Setup(opts)
     t.addon.InitializeMaterials(t.settings)
     t.timer.Flush()
     t.list = t.settings.materials.list
-    t.panel = t.frame and t.ui.Find({ kind = "Frame", parent = t.frame, template = "BackdropTemplate" })[1]
+    -- The panels attached to the professions window: one, once it has loaded out of combat.
+    function t.Panels()
+        return t.frame and t.ui.Find({ kind = "Frame", parent = t.frame, template = "BackdropTemplate" }) or {}
+    end
+    t.panel = t.Panels()[1]
+    -- The professions window loads after the addon.
+    function t.LoadProfessions()
+        t.frame = helpers.FakeProfessionsFrame(t.ui)
+        _G.ProfessionsFrame = t.frame
+        t.onAddOnLoaded()
+        t.timer.Flush()
+    end
 
     function t.Select(recipeID)
         t.frame.CraftingPage.SchematicForm:Init(recipeID and { recipeID = recipeID } or nil)
@@ -433,6 +448,29 @@ describe("Materials panel", function()
             t.panel:Fire("OnShow")
             t.timer.Flush()
             assert.equals("Bolt Stew x1", t.panel.title:GetText())
+        end)
+    end)
+
+    describe("attaching", function()
+        it("waits for the professions window to load", function()
+            local t = Run({ noFrame = true })
+            assert.equals("Blizzard_Professions", t.waitsFor)
+            t.LoadProfessions()
+            assert.equals(1, #t.Panels())
+        end)
+
+        it("waits for combat to end", function()
+            local t = Run({ combat = true })
+            assert.equals(0, #t.Panels())
+            t.combat = false
+            t.afterCombat()
+            assert.equals(1, #t.Panels())
+        end)
+
+        it("says nothing when the client has no professions window", function()
+            local t = Run({ noFrame = true })
+            t.onAddOnLoaded()
+            assert.same({}, t.addon.messages)
         end)
     end)
 

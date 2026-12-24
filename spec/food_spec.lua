@@ -57,8 +57,6 @@ describe("Food Evaluate", function()
                     OnRestrictionChanged = function() end,
                 }
             end,
-            IsSecret = function() return false end,
-            AurasSecret = function() return false end,
             Banner = { InCombat = function() return false end },
             FormatCountdown = function(remaining) return tostring(remaining), COUNTDOWN_DELAY end,
             IsWholeInRange = function() return true end,

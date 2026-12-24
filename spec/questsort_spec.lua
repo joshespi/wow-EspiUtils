@@ -158,7 +158,6 @@ local function Setup(opts)
         Debounce = function(fn) return fn end,
         AfterCombat = function(_, fn) w.afterCombat = fn end,
         WhenFrame = function() end,
-        HandleToggleCommand = function() return false end,
     })
     w.messages = addon.messages
     function w.clearMessages()

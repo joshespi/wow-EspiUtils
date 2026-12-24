@@ -10,15 +10,29 @@ function M.SaveGlobals(names)
     end
 end
 
--- A fake addon namespace with the real shared helpers from Util.lua and a stubbed Printer.
--- extra's keys replace them. Printer() returns a print function that appends each line to
--- addon.messages.
+-- Loads the real Core.lua into addon. Its few load-time globals get stand-ins for the load
+-- only, where the spec hasn't stubbed them. Stub C_Container, C_Secrets, issecretvalue, Enum
+-- and the like first: Core.lua reads those once, while it loads.
+local function LoadCore(addon)
+    local restore = M.SaveGlobals({ "CreateFrame", "Enum", "UnitClass" })
+    _G.CreateFrame = _G.CreateFrame or M.FakeUI().CreateFrame
+    _G.Enum = _G.Enum or {}
+    _G.UnitClass = _G.UnitClass or function() return "Warrior", "WARRIOR" end
+    local chunk = assert(loadfile("Core.lua"))
+    local ok, err = pcall(chunk, "EspiUtils", addon)
+    restore()
+    assert(ok, err)
+end
+
+-- A fake addon namespace with the real shared helpers from Util.lua and Core.lua. Print and
+-- the functions Printer() returns append each line, untagged, to addon.messages instead of
+-- the chat. extra's keys replace any of them.
 function M.FakeAddon(extra)
     local addon = { messages = {} }
-    addon.Printer = function()
-        return function(msg) addon.messages[#addon.messages + 1] = msg end
-    end
     assert(loadfile("Util.lua"))("EspiUtils", addon)
+    LoadCore(addon)
+    addon.Print = function(msg) addon.messages[#addon.messages + 1] = msg end
+    addon.Printer = function() return addon.Print end
     for k, v in pairs(extra or {}) do addon[k] = v end
     return addon
 end
@@ -35,6 +49,16 @@ end
 function M.Wipe(t)
     for k in pairs(t) do t[k] = nil end
     return t
+end
+
+-- Stand-ins for the globals strtrim and tContains.
+function M.Strtrim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
+
+function M.Contains(list, value)
+    for _, v in ipairs(list) do
+        if v == value then return true end
+    end
+    return false
 end
 
 -- Fake WoW UI ------------------------------------------------------------------------------
@@ -85,6 +109,37 @@ function Widget:ClearFocus()
 end
 function Widget:CreateFontString() return self.ui.New("FontString", self) end
 function Widget:CreateTexture() return self.ui.New("Texture", self) end
+
+-- Mouse, moving and scale. A spec places a widget by setting w.cx and w.cy.
+for _, name in ipairs({ "SetBackdropBorderColor", "SetClampedToScreen", "SetMovable",
+    "RegisterForDrag", "SetTexCoord", "RegisterUnitEvent" }) do
+    Widget[name] = function() end
+end
+function Widget:EnableMouse(on) self.mouse = on and true or false end
+function Widget:IsMouseEnabled() return self.mouse == true end
+function Widget:EnableMouseWheel(on) self.mouseWheel = on and true or false end
+function Widget:StartMoving() self.moving = true end
+function Widget:StopMovingOrSizing() self.moving = false end
+function Widget:SetScale(scale) self.scale = scale end
+function Widget:GetScale() return self.scale or 1 end
+function Widget:GetEffectiveScale()
+    return self:GetScale() * (self.parent and self.parent:GetEffectiveScale() or 1)
+end
+function Widget:GetCenter() return self.cx, self.cy end
+
+-- Animation groups record whether they are playing. Their animations ignore every setting.
+function Widget:CreateAnimationGroup()
+    local group = { playing = false }
+    function group.Play() group.playing = true end
+    function group.Stop() group.playing = false end
+    function group.IsPlaying() return group.playing end
+    function group.SetToFinalAlpha() end
+    function group.CreateAnimation()
+        local function Noop() end
+        return { SetFromAlpha = Noop, SetToAlpha = Noop, SetDuration = Noop }
+    end
+    return group
+end
 
 -- A fake UI: ui.CreateFrame replaces the global, ui.created lists every widget in creation
 -- order (widget.seq is its place), ui.focus is the edit box with the focus.
@@ -143,6 +198,86 @@ function M.FakeTimer()
         end
     end
     return timer
+end
+
+-- A fake clock: clock.GetTime and clock.C_Timer (After, NewTimer with Cancel) share one time,
+-- which only Advance moves. clock.pending counts the timers still waiting to run.
+function M.FakeClock(start)
+    local now, timers = start or 0, {}
+    local clock = {}
+
+    local function Add(delay, callback)
+        local timer = { due = now + delay, callback = callback }
+        function timer.Cancel() timer.cancelled = true end
+        timers[#timers + 1] = timer
+        return timer
+    end
+    clock.C_Timer = {
+        After = function(delay, callback) Add(delay, function() callback() end) end,
+        NewTimer = Add,
+    }
+    function clock.GetTime() return now end
+    function clock.pending()
+        local count = 0
+        for _, timer in ipairs(timers) do
+            if not timer.cancelled then count = count + 1 end
+        end
+        return count
+    end
+    -- Moves time on by seconds, running each timer that comes due, earliest first (ties in the
+    -- order made), those made along the way included. Advance(0) runs the next-frame ones.
+    -- Errors instead of hanging if callbacks keep scheduling more.
+    function clock.Advance(seconds)
+        local target, runs = now + seconds, 0
+        while true do
+            local next
+            for i, timer in ipairs(timers) do
+                if not timer.cancelled and timer.due <= target and (not next or timer.due < timers[next].due) then
+                    next = i
+                end
+            end
+            if not next then break end
+            runs = runs + 1
+            assert(runs <= 1000, "C_Timer callbacks never settled")
+            local timer = table.remove(timers, next)
+            now = math.max(now, timer.due)
+            timer.callback(timer)
+        end
+        now = target
+    end
+    return clock
+end
+
+-- Frames that remember their events: events.CreateFrame replaces the global, and
+-- events.Fire(event, ...) runs OnEvent on every frame registered for the event at that moment.
+-- A RegisterUnitEvent frame only gets it when the first argument is one of its units.
+function M.FakeEvents()
+    local frames = {}
+    local events = {}
+
+    function events.CreateFrame()
+        local frame = { registered = {}, scripts = {} }
+        function frame:RegisterEvent(event) self.registered[event] = true end
+        function frame:RegisterUnitEvent(event, ...)
+            local units = {}
+            for _, unit in ipairs({ ... }) do units[unit] = true end
+            self.registered[event] = units
+        end
+        function frame:UnregisterEvent(event) self.registered[event] = nil end
+        function frame:UnregisterAllEvents() self.registered = {} end
+        function frame:SetScript(name, fn) self.scripts[name] = fn end
+        frames[#frames + 1] = frame
+        return frame
+    end
+
+    function events.Fire(event, ...)
+        local unit = ...
+        for _, frame in ipairs(frames) do
+            local reg = frame.registered[event]
+            if reg == true or (reg and reg[unit]) then frame.scripts.OnEvent(frame, event, ...) end
+        end
+    end
+    return events
 end
 
 -- A fake ProfessionsFrame made with ui: CraftingPage.SchematicForm with an Init method and

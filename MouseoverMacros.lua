@@ -58,23 +58,25 @@ local function macroIndex(name)
 end
 
 -- A character macro this addon made: "MO " name and the exact body macroBody writes.
--- Hand-made macros that happen to start with "MO " are left alone.
-local function isOurMacro(name, body)
-    if not name or name:sub(1, #PREFIX) ~= PREFIX then return false end
+-- Returns its spell, or nil: hand-made macros that happen to start with "MO " are left alone.
+local function ourMacroSpell(name, body)
+    if not name or name:sub(1, #PREFIX) ~= PREFIX then return nil end
     local tip, kind, cast = strtrim(body or ""):match("^#showtooltip (.-)\n/cast %[@mouseover,(%a+),nodead%]%[%] (.+)$")
-    return tip ~= nil and COND[kind] ~= nil and tip == cast
+    return COND[kind] and tip == cast and tip or nil
 end
 
 -- Deletes this addon's character macros for spells no longer in the list, for example
 -- spells removed on another character of the same class. Returns how many were deleted.
 local function prune(numChar)
-    local wanted = {}
-    for _, e in ipairs(spells) do wanted[macroName(e.name)] = true end
+    local wanted, listed = {}, {}
+    for _, e in ipairs(spells) do wanted[macroName(e.name)], listed[e.name] = true, true end
     local removed = 0
     -- Highest index first: deleting a macro shifts the ones after it down.
     for idx = MAX_ACCOUNT_MACROS + numChar, MAX_ACCOUNT_MACROS + 1, -1 do
         local name, _, body = GetMacroInfo(idx)
-        if not wanted[name] and isOurMacro(name, body) then
+        local spell = ourMacroSpell(name, body)
+        -- A renamed copy of a listed spell's macro stays.
+        if spell and not listed[spell] and not wanted[name] then
             DeleteMacro(idx)
             removed = removed + 1
         end

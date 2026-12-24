@@ -14,13 +14,13 @@ Entry points:
 
 Module word aliases: `bags`/`bag`, `quests`/`quest`, `mats`/`materials`, `keep`/`keepbags`, `mouseover`/`mo`, `boosh`/`bewsh`.
 
-Files (TOC order): Util, Reminder, Banner, Food, TimedReminders, ClassBuffs, BagRules, KeepBagsOpen, QuestSort, MaterialsCore, Materials, Bewsh, MouseoverMacros, Options, MinimapButton, EspiUtils.
+Files (TOC order): Util, Core, Reminder, Banner, Food, TimedReminders, ClassBuffs, BagRules, KeepBagsOpen, QuestSort, MaterialsCore, Materials, Bewsh, MouseoverMacros, Options, MinimapButton, EspiUtils.
 
 ## Shared rules
 
 ### Failure isolation
 
-Each module's init runs under `xpcall`. A failing module prints "<Title> failed to start. See the error above." and the rest of the addon still loads.
+Each module's init runs under `xpcall`. A failing module prints "<Title> failed to start. See the error above." and the rest of the addon still loads. Its commands then print "<Title> is off: it failed to start. /reload, and report the error if it comes back." ("are off: they failed" for plural titles) and its settings page shows only that reason.
 
 ### Banner (`Banner.lua`)
 
@@ -93,7 +93,7 @@ No argument toggles. `on`, `off`, `status` as named.
 ### Utilities other modules rely on
 
 - `AfterCombat(key, fn)`: runs now out of combat, else once at `PLAYER_REGEN_ENABLED`; the same key queued twice keeps the later fn. Used by Quest sort, Mouseover sync and others.
-- `WhenFrame`: attaches to a Blizzard frame now, or after its owner addon loads. Reports once if the frame never appears.
+- `WhenFrame`: attaches to a Blizzard frame now, or after its owner addon loads. Reports once if the frame never appears (Raw Materials stays silent: its commands work without the panel).
 - `Debounce`: collapses bursts of events into one call.
 - Aura "secret values": when the client hides aura data (`C_Secrets.ShouldAurasBeSecret`, `issecretvalue`), Food and Rebuff show nothing rather than guess.
 
@@ -164,7 +164,7 @@ Bag Rules, Keep Bags Open and Mouseover do not fully apply the typed rule; this 
 
 ### Legacy migration (EspiBagRules, KeepBagsOpen, MouseoverMacros)
 
-- A legacy-replacing module (bags, keep, mouseover) stays off while its old addon is enabled. Its command prints "<Title> is off: disable the old <Addon> addon in the AddOns list and /reload." Its settings page shows an Off note. If its init errors instead, the message says it failed to start.
+- A legacy-replacing module (bags, keep, mouseover) stays off while its old addon is enabled. Its command prints "<Title> is off: disable the old <Addon> addon in the AddOns list and /reload." Its settings page shows only an Off note with that reason.
 - Enabled check: `C_AddOns.DoesAddOnExist` and `GetAddOnEnableState(name, player) > 0`, else `IsAddOnLoaded`. Nothing is created or copied while the old addon is enabled.
 - Copy: when the old addon is disabled, the module table has no real data (`bags`, `keep`: empty table; `mouseover`: no non-empty class list) and the old saved variable (`EspiBagRulesDB`, `KeepBagsOpenDB`, `MouseoverMacrosDB`) is a non-empty table, it is deep-copied in and "<Title>: settings copied from <Addon>." is printed.
 - Retried on every load until the module has real data, then `migrated[key]` is set and the copy never runs again.
@@ -324,7 +324,7 @@ Settings (`EspiUtilsAccountDB.bags`):
 | Name | Default | Effect |
 |---|---|---|
 | `enabled` | true | the Clean Up button uses this sort (off: Blizzard's) |
-| `depositReagents` | false | Clean Up with the bank open first deposits crafting reagents, then sorts |
+| `depositReagents` | false | Clean Up with the bank open first deposits crafting reagents (not from bags set to "Ignore this bag"), then sorts |
 | `hearthFirst` | false | group the standard Hearthstone separately (key name kept for saved settings) |
 | `camping` | true | camping items get their own group |
 | `tools` | true | profession and rogue tools get their own group |
@@ -356,6 +356,8 @@ Sort rules:
 - Refused in combat, with an item on the cursor, with no ItemLocation API, with no bags to sort, or while already sorting. Combat starting mid-sort stops it.
 - General bags sort as one region in display order. The reagent bag and profession bags sort within themselves. Bags set to "Ignore this bag" are left alone.
 - Partial stacks are merged. Items in general bags move into free slots of reagent/profession bags they fit.
+- An item whose data or tooltip has not loaded is sorted by what is known, and read again on every later step of that sort. It never keeps a sort running.
+- Items that arrive, leave or change while a sort runs are sorted in, including one that lands in a slot the sort just emptied.
 - Engine: one step per 0.05 s; waits up to 3 s for item locks. A step issues at most 12 moves (merges, fills and swaps together); a pass that needs more carries on in the next step. At most 60 passes and 600 steps (lock waits not counted).
 - Debug timing: every tick is timed, including ticks spent waiting for item locks. A tick that issues moves, or that starts more than 100 ms after the previous tick ended, logs its moves, its own time in ms and the ms since the previous tick (frames drawn in between, so bag redraws show there). Lock-wait ticks are labelled "waiting for locks after step N". The result line, and the "sort stopped" line when a sort gives up or errors, adds the slowest step and the longest gap.
 - Log lines persist in the account DB: kept to the last 200, trimmed in batches once past 250. Written to disk on `/reload` or logout.
@@ -471,7 +473,7 @@ Commands: `/espiutils mouseover [add | harm | del | list | sync] <spells>`. Spel
 - `add` friendly, `harm` hostile; adding an existing spell switches its kind. Names match the list case-insensitively.
 - Name matching against the spellbook (castable, non-passive, non-offspec): exact, then unique prefix, then unique substring, then edit distance up to `min(2, floor(len/4))` with a unique best. Corrections are printed. Ambiguous matches use the text as typed with a note. A spell not in the spellbook is saved anyway with a note.
 - Macro names are `MO ` plus the spell, cut at 16 bytes (not inside a multi-byte character). A spell whose truncated name equals another entry's is refused ("macro name same as ... after truncation").
-- Sync (after changes, at `PLAYER_LOGIN`, `sync`): creates, updates and deletes. In combat it waits until combat ends. Deletes only macros named `MO ...` whose body matches the exact generated format and whose spell is no longer in the list (hand-made macros that start with "MO " are left alone). Skips with a note when an account macro already has the name or character macro slots (18) are full. Updates a macro whose body differs.
+- Sync (after changes, at `PLAYER_LOGIN`, `sync`): creates, updates and deletes. In combat it waits until combat ends. Deletes only macros named `MO ...` whose body matches the exact generated format and whose spell is no longer in the list (hand-made macros that start with "MO ", and renamed copies of a listed spell's macro, are left alone). Skips with a note when an account macro already has the name or character macro slots (18) are full. Updates a macro whose body differs.
 - Reports "macros synced: N created, N updated, N removed"; `sync` also says "macros up to date".
 - Settings page: "Pick spells" lists the spellbook with Friendly and Hostile buttons, a text entry (Enter adds friendly), X to remove, and a button to switch kind.
 

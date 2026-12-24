@@ -6,7 +6,7 @@
 
 local helpers = require("helpers")
 
-local GLOBALS = { "C_TradeSkillUI", "C_Item", "C_Timer", "CreateFrame", "Enum", "ProfessionsFrame",
+local GLOBALS = { "C_TradeSkillUI", "C_Item", "C_Timer", "CreateFrame", "Enum", "EventUtil", "ProfessionsFrame",
     "InCombatLockdown", "wipe" }
 
 local MODIFYING, FINISHING, BASIC = 2, 3, 1
@@ -25,6 +25,7 @@ local function Setup(opts)
 
     _G.Enum = { CraftingReagentType = { Modifying = MODIFYING, Finishing = FINISHING } }
     _G.ProfessionsFrame = nil
+    _G.EventUtil = { ContinueOnAddOnLoaded = function() end }
     _G.InCombatLockdown = function() return false end
     _G.C_Timer = { After = function() end }
     _G.wipe = helpers.Wipe
