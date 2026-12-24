@@ -10,7 +10,7 @@ local GLOBALS = {
     "C_QuestLog", "Constants", "Enum", "UnitLevel", "InCombatLockdown", "CreateFrame",
     "GetQuestLogTitle", "GetNumQuestLogEntries", "GetNumQuestWatches", "GetQuestIndexForWatch",
     "AddQuestWatch", "RemoveQuestWatch", "GetQuestTagInfo", "MAX_WATCHABLE_QUESTS", "unpack",
-    "ExpandQuestHeader", "CollapseQuestHeader",
+    "ExpandQuestHeader", "CollapseQuestHeader", "GetQuestGreenRange", "UnitQuestTrivialLevelRange", "C_PlayerInfo",
 }
 
 -- quest: { id, level, title, tag, diff, isHeader, collapsed, isHidden, isTask, isBounty }
@@ -19,7 +19,9 @@ local GLOBALS = {
 -- quests under a collapsed header, and indexes count only the entries it sees),
 -- watches (quest IDs), cap, refuseAfter (adds refused once this many watches
 -- exist), refuseOnce (quest ID whose next add is refused), byID (the game keeps the watches in quest-ID order rather than add
--- order), playerLevel, combat, noEnum, noTags (classic: no tag API),
+-- order), playerLevel, greenRange (levels below the player before a quest is grey;
+-- unset: the client doesn't say), trivial (modern: { [id] = true }, the quests the game
+-- itself calls grey), combat, noEnum, noTags (classic: no tag API),
 -- alsoAdds ({ [id] = otherID }: adding id also tracks otherID, as the game may
 -- auto-track a quest), partialCQ (classic: a C_QuestLog with only some quest-ID functions, as some
 -- Classic clients have; calls to it are counted in w.cqCalls)
@@ -57,6 +59,12 @@ local function Setup(opts)
     _G.unpack = unpack
     _G.UnitLevel = function() return opts.playerLevel or 30 end
     _G.InCombatLockdown = function() return w.combat end
+    local greenRange = opts.greenRange and function() return opts.greenRange end
+    _G.UnitQuestTrivialLevelRange = not opts.classic and greenRange or nil
+    _G.GetQuestGreenRange = opts.classic and greenRange or nil
+    _G.C_PlayerInfo = opts.trivial and {
+        GetContentDifficultyQuestForPlayer = function(id) return opts.trivial[id] and 0 or 2 end,
+    } or nil
     _G.CreateFrame = function()
         local f = {}
         function f:SetScript(_, fn) w.onEvent = fn end
@@ -69,7 +77,7 @@ local function Setup(opts)
     if opts.noEnum then
         _G.Enum = nil
     else
-        _G.Enum = { QuestTag = { Dungeon = 81, Heroic = 85, Raid = 62, Raid10 = 88, Raid25 = 89 } }
+        _G.Enum = { QuestTag = { Dungeon = 81, Heroic = 85, Raid = 62, Raid10 = 88, Raid25 = 89 }, RelativeContentDifficulty = { Trivial = 0 } }
     end
 
     local function TagOf(id) local q = byID[id] return q and q.tag end
@@ -215,6 +223,27 @@ for _, flavor in ipairs({ "modern", "classic" }) do
                 w.qs.SortOnce()
                 assert.same({ 2, 8, 1, 9 }, w.watches)
                 assert.matches("tracking 4 quest%(s%), lowest level", w.last())
+            end)
+
+            it("tracks grey dungeon and raid quests, but not green ones", function()
+                Make({ log = { Q(1, 28), Q(2, 21, { tag = 81 }), Q(3, 22, { tag = 81 }), Q(4, 10, { tag = 62 }), Q(5, 12) },
+                    playerLevel = 30, greenRange = 8 })
+                w.qs.SortOnce()
+                assert.same({ 4, 5, 2, 1 }, w.watches)
+                assert.matches("Dungeon and raid quests left out unless grey%.", w.last())
+            end)
+
+            it("leaves out grey dungeon quests when the client can't tell grey, and doesn't claim otherwise", function()
+                Make({ log = { Q(1, 28), Q(2, 5, { tag = 81 }) }, playerLevel = 30 })
+                w.qs.SortOnce()
+                assert.same({ 1 }, w.watches)
+                assert.matches("Dungeon and raid quests left out%.", w.last())
+            end)
+
+            it("doesn't take a dungeon quest with no level for grey", function()
+                Make({ log = { Q(1, 28), Q(2, 0, { tag = 81 }) }, playerLevel = 30, greenRange = 8 })
+                w.qs.SortOnce()
+                assert.same({ 1 }, w.watches)
             end)
 
             it("tracks them descending", function()
@@ -529,7 +558,15 @@ describe("QuestSort (modern only)", function()
         assert.same({ 9, 1, 3 }, w.watches)
         assert.matches("sorting paused", w.last())
     end)
+
+    it("SortOnce takes the game's word on grey over the level range", function()
+        w = Setup({ log = { Q(1, 28), Q(2, 25, { tag = 81 }), Q(3, 5, { tag = 81 }) },
+            playerLevel = 30, greenRange = 8, trivial = { [2] = true } })
+        w.qs.SortOnce()
+        assert.same({ 2, 1 }, w.watches)
+    end)
 end)
+
 
 describe("QuestSort (classic only)", function()
     local w

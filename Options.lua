@@ -556,10 +556,10 @@ local function BuildQuests(panel)
     AddCheck(panel, "Highest level at the top", "Unticked, the lowest level quest is at the top.",
         function() return qs.GetSettings().order == "desc" end,
         function(on) qs.SetOrder(on and "desc" or "asc") end)
-    AddNote(panel, "Sort now tracks every quest in your log except dungeon and raid quests, sorted once even with sorting off. Only green quests tracks your green and grey quests, or the five lowest-level ones if none qualify. Both are on the tracker's Sort button.")
+    AddNote(panel, "Sort now tracks every quest in your log except dungeon and raid quests that aren't grey, sorted once even with sorting off. Only green quests tracks your green and grey quests, or the five lowest-level ones if none qualify. Both are on the tracker's Sort button.")
     AddButtons(panel, {
         { label = "Sort now", width = 100, onClick = qs.SortOnce,
-          tip = "Tracks every quest in your log except dungeon and raid quests." },
+          tip = "Tracks every quest in your log except dungeon and raid quests that aren't grey." },
         { label = "Only green quests", width = 180, onClick = qs.KeepEasy,
           tip = "Tracks only your green and grey quests." },
     })

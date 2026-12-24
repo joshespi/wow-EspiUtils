@@ -1,5 +1,9 @@
 ﻿# Changelog
 
+## 1.19.0
+
+- Left-click Sort on the quest tracker (`/espiutils quests sort`) tracks grey dungeon and raid quests too. Other dungeon and raid quests are still left out.
+
 ## 1.18.0
 
 - Bag sort orders Tradeable Gear (BoE and Warbound) by the level needed to equip it, lowest first, instead of by slot. Gear with the same level still sorts by slot.

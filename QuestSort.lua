@@ -2,8 +2,8 @@
 -- at the top, by re-adding the quest watches in that order; the stock tracker lists
 -- quests in watch order. Where the client scales quests, the level is the scaled one
 -- that sets the quest's colour. A manual sort first fills the tracker with
--- every quest in the log except dungeon and raid quests; KeepEasy tracks only the
--- green and grey quests in the log, dungeon and raid quests included.
+-- every quest in the log except dungeon and raid quests that aren't grey; KeepEasy
+-- tracks only the green and grey quests in the log, dungeon and raid quests included.
 
 local _, EspiUtils = ...
 
@@ -25,7 +25,7 @@ local CQ = C_QuestLog
 -- both; the Classic set looks up a quest's current log index itself when it needs
 -- one, so nothing goes stale when headers expand or collapse. No function here
 -- takes or returns a log index.
--- Lookups by quest ID (tags, difficulty) take whichever function the client has.
+-- The other lookups (tags, difficulty, grey) take whichever function the client has.
 --   readLog()        every quest in the log as { questID, level, title },
 --                    quests under collapsed headers included; leaves out headers,
 --                    hidden, task and bounty quests (retail) and entries with no
@@ -36,6 +36,9 @@ local CQ = C_QuestLog
 --   add(questID), remove(questID)
 --   difficulty(questID)  the scaled level the quest's colour comes from, or nil
 --                    where the client doesn't scale
+--   isGrey(questID, difficulty)  whether the quest is grey to the player; false
+--                    where the client doesn't say
+--   hasGrey          whether the client can tell grey quests at all
 --   tagID(questID)   the quest's tag ID, or nil (untagged, or no tag API)
 --   hasTags          whether the client has a tag API at all
 --   withFullLog(fn)  runs fn as one window, returning fn's first value. Classic
@@ -221,6 +224,19 @@ end
 local getDifficulty = CQ and CQ.GetQuestDifficultyLevel
 function API.difficulty(questID)
     if getDifficulty then return getDifficulty(questID) end
+end
+
+-- Retail says how hard each quest is, as its quest log colours do, scaling quests
+-- included. Elsewhere a quest is grey when it is further below the player than the
+-- client's green range.
+local getContentDifficulty = C_PlayerInfo and C_PlayerInfo.GetContentDifficultyQuestForPlayer
+local TRIVIAL = Enum and Enum.RelativeContentDifficulty and Enum.RelativeContentDifficulty.Trivial or 0
+local getGreenRange = UnitQuestTrivialLevelRange or GetQuestGreenRange
+API.hasGrey = (getContentDifficulty or getGreenRange) ~= nil
+function API.isGrey(questID, difficulty)
+    if getContentDifficulty then return getContentDifficulty(questID) == TRIVIAL end
+    if not getGreenRange or difficulty <= 0 then return false end
+    return UnitLevel("player") - difficulty > getGreenRange("player")
 end
 
 -- Quests as { questID, level, difficulty, title }. difficulty is the level the quest's colour comes from
@@ -444,20 +460,20 @@ local function TrackOnly(watches, otherWatches, wanted, done, limit)
     end
 end
 
--- Tracks every quest in the log except dungeon and raid quests, sorted in the
--- chosen direction, even with sorting off. Also clears a pause. SortOnce and
--- KeepEasy run in one window so Classic expands its headers at most once.
+-- Tracks every quest in the log except dungeon and raid quests that aren't grey,
+-- sorted in the chosen direction, even with sorting off. Also clears a pause.
+-- SortOnce and KeepEasy run in one window so Classic expands its headers at most once.
 local function SortOnce()
     if TrackerLocked() then return end
     ClearPause()
     API.withFullLog(function()
-        local watches, _, wanted, otherWatches = ReadAll(function(q) return not IsDungeonQuest(q) end)
+        local watches, _, wanted, otherWatches = ReadAll(function(q) return not IsDungeonQuest(q) or API.isGrey(q.questID, q.difficulty) end)
         if not watches then return end
         if #wanted == 0 then
             Print("no quests to track outside dungeons and raids.")
             return
         end
-        local suffix = " Dungeon and raid quests left out."
+        local suffix = " Dungeon and raid quests left out" .. (API.hasGrey and " unless grey." or ".")
         if not API.hasTags then
             suffix = ""
             Print("this client doesn't say which quests are dungeon or raid quests, so some may be tracked.")
@@ -545,7 +561,7 @@ local function AttachTrackerButton(tracker)
     end)
     EspiUtils.SetTooltip(button, function()
         return "Quest tracker",
-            "Left-click to track every quest in your log except dungeon and raid quests, sorted by level (" .. ORDER_TEXT[db.order] .. ").",
+            "Left-click to track every quest in your log except dungeon and raid quests that aren't grey, sorted by level (" .. ORDER_TEXT[db.order] .. ").",
             "Right-click to track only green and grey quests, dungeon quests included, or the five lowest-level quests if none qualify."
     end, "ANCHOR_LEFT")
 end
@@ -589,6 +605,6 @@ function EspiUtils.HandleQuestSortCommand(action, value)
     elseif action == "keepeasy" then
         KeepEasy()
     else
-        Print("/espiutils quests [on | off | status | sort | keepeasy | order [low | high]] (no argument toggles sorting; sort: track every quest except dungeon and raid quests, sorted once even when off; keepeasy: track only green and grey quests; low/high: which level goes at the top)")
+        Print("/espiutils quests [on | off | status | sort | keepeasy | order [low | high]] (no argument toggles sorting; sort: track every quest except dungeon and raid quests that aren't grey, sorted once even when off; keepeasy: track only green and grey quests; low/high: which level goes at the top)")
     end
 end
