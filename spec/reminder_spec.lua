@@ -73,6 +73,38 @@ describe("Reminder", function()
         return addon.NewBuffReminderAPI(o), o, settings
     end
 
+    describe("General", function()
+        local store, refreshes
+
+        before_each(function()
+            refreshes = 0
+            addon.Banner.Refresh = function() refreshes = refreshes + 1 end
+            store = { sound = "yes", hidePvP = true }
+            addon.InitGeneral(store)
+        end)
+
+        it("replaces saved values that aren't booleans with the default", function()
+            assert.equals(store, addon.General.GetSettings())
+            assert.same({ sound = false, hideMounted = false, hidePvP = true, timedHideInstances = false }, store)
+        end)
+
+        it("Set saves a boolean, refreshes the banner and ignores unknown keys", function()
+            addon.General.Set("hideMounted", 1)
+            assert.is_true(store.hideMounted)
+            assert.equals(1, refreshes)
+            addon.General.Set("unknown", true)
+            assert.is_nil(store.unknown)
+            assert.equals(1, refreshes)
+        end)
+
+        it("Reset restores every default", function()
+            addon.General.Set("sound", true)
+            addon.General.Reset()
+            assert.same({ sound = false, hideMounted = false, hidePvP = false, timedHideInstances = false }, store)
+            assert.equals(2, refreshes)
+        end)
+    end)
+
     describe("NewBuffReminderAPI", function()
         local api, settings
 

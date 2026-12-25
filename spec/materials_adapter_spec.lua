@@ -522,6 +522,41 @@ describe("Materials adapter", function()
         end
     end)
 
+    describe("settings", function()
+        it("Set stores a boolean", function()
+            local addon, settings = Run()
+            addon.Materials.Set("countBank", nil)
+            assert.is_false(settings.materials.countBank)
+            addon.Materials.Set("countBank", 1)
+            assert.is_true(settings.materials.countBank)
+        end)
+
+        it("mats panel flips the panel setting, as Set does", function()
+            local addon, settings = Run()
+            addon.HandleMaterialsCommand("panel", "")
+            assert.is_false(settings.materials.showPanel)
+            addon.Materials.Set("showPanel", true)
+            assert.is_true(settings.materials.showPanel)
+        end)
+
+        it("ResetDefaults turns the options back on and keeps the recipes and the craft list", function()
+            local recipe = { recipeID = 7, yield = 1, reagents = {} }
+            local addon, settings = Run({ settings = { enabled = false, countBank = false, recipes = { [BOLT] = recipe },
+                list = { { recipeID = 1, count = 2 } } } })
+            addon.Materials.ResetDefaults()
+            assert.is_true(settings.materials.enabled)
+            assert.is_true(settings.materials.countBank)
+            assert.same({ [BOLT] = recipe }, settings.materials.recipes)
+            assert.same({ { recipeID = 1, count = 2 } }, settings.materials.list)
+        end)
+
+        it("an unknown word prints the usage", function()
+            local addon = Run()
+            addon.HandleMaterialsCommand("bogus", "")
+            assert.truthy(addon.messages[1]:find(addon.Materials.Usage, 1, true))
+        end)
+    end)
+
     describe("craft list", function()
         it("sanitizes the saved list on load", function()
             local _, settings = Run({ settings = { list = {

@@ -816,6 +816,17 @@ describe("bag sort", function()
             assert.is_truthy(addon.messages[1]:find(": " .. addon.OnOff(not was), 1, true))
         end)
 
+        it("debug logs the timing of each step that moved something", function()
+            Setup({ slots = { [0] = 3 }, fill = { [0] = { BREAD, APPLE } }, saved = { debug = true } })
+            Sort()
+            assert.is_truthy(LastLog():find("slowest step %d+%.%d ms, longest gap %d+ ms"))
+            local steps = 0
+            for _, line in ipairs(db.log) do
+                if line:find("step %d+ %(pass %d+%): %d+ moves") then steps = steps + 1 end
+            end
+            assert.is_true(steps > 0)
+        end)
+
         it("debug flips debug output", function()
             addon.HandleBagsCommand("debug")
             assert.is_true(db.debug)

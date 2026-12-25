@@ -186,14 +186,13 @@ describe("settings pages", function()
                 List = function() return { { command = "water", title = "Drink water" } } end,
                 Get = function() return { enabled = true, minutes = 25 } end,
             })
-            addon.Keep = Recorder("Keep", { enabled = true, reagent = true }, { HasReagentBag = true })
             addon.QuestSort = Recorder("QuestSort", { enabled = false, order = "desc" })
             addon.Materials = Recorder("Materials", { enabled = true, showPanel = true })
             addon.Bewsh = Recorder("Bewsh", { enabled = false }, { Story = "Story." })
             addon.General = Recorder("General", { sound = true })
             addon.MinimapButton = Recorder("MinimapButton", { hide = false })
             addon.Banner = Recorder("Banner")
-            for _, key in ipairs({ "rebuff", "timed", "keep", "quests", "materials", "bewsh", "minimap" }) do
+            for _, key in ipairs({ "rebuff", "timed", "quests", "materials", "bewsh", "minimap" }) do
                 addon.ready[key] = true
             end
             addon.InitializeOptions()
@@ -219,7 +218,6 @@ describe("settings pages", function()
             for title, expected in pairs({
                 ["Class Rebuff"] = { true, true },
                 ["Timed Reminders"] = { true },
-                ["Keep Bags Open"] = { true, true },
                 ["Quest Tracker"] = { false, true },
                 ["Raw Materials"] = { true, true, false, false, false },
                 ["Boosh (Level Up)"] = { false, false, false },
@@ -233,7 +231,6 @@ describe("settings pages", function()
 
         it("passes a click on a check to its module", function()
             assert.same({ "Timed.SetEnabled", "water", false }, Click(Show("Timed Reminders", "CheckButton")[1], false))
-            assert.same({ "Keep.SetReagent", false }, Click(Show("Keep Bags Open", "CheckButton")[2], false))
             assert.same({ "QuestSort.SetOrder", "asc" }, Click(Show("Quest Tracker", "CheckButton")[2], false))
             assert.same({ "Materials.Set", "countBank", true }, Click(Show("Raw Materials", "CheckButton")[3], true))
             assert.same({ "Bewsh.Set", "guild", true }, Click(Show("Boosh (Level Up)", "CheckButton")[2], true))

@@ -9,13 +9,13 @@ Entry points:
 - `/espiutils <word> ...` (alias `/espi`), dispatched from one command table in `EspiUtils.lua`. No or unknown word prints the help (one line per command).
 - Every module's command handler takes `(action, value)`: the lowercased second word and the text after it, case kept. A module that repeats its bracketed usage text in its own messages exports it as `Usage` on its module table, and the help line reads it from there.
 - `/espiutils <word> options` (or `config`) opens that module's settings page. `/espiutils options|config|settings` opens the main page.
-- Standalone aliases: `/bagrules` `/brules` (bags), `/keepbags` `/kbo` (keep), `/momacro` `/mouseovermacros` (mouseover).
+- Standalone aliases: `/bagrules` `/brules` (bags), `/momacro` `/mouseovermacros` (mouseover).
 - Settings window (`Options.lua`; page and control builders in `OptionsKit.lua`, the Bag Rules page in `OptionsBags.lua`, the Mouseover Macros page in `OptionsMouseover.lua`): a main page plus one subpage per module, built the first time a page is opened. Uses the `Settings` canvas API, else `InterfaceOptions_AddCategory`. A command refreshes the pages already built, so an open page shows what it changed.
 - Minimap button and (retail) addon compartment entry, both open the settings.
 
-Module word aliases: `bags`/`bag`, `quests`/`quest`, `mats`/`materials`, `keep`/`keepbags`, `mouseover`/`mo`, `boosh`/`bewsh`.
+Module word aliases: `bags`/`bag`, `quests`/`quest`, `mats`/`materials`, `mouseover`/`mo`, `boosh`/`bewsh`.
 
-Files (TOC order): Util, Core, Widgets, Reminder, Banner, Food, TimedReminders, ClassBuffs, BagPlan, BagRulesCore, BagSort, BagRules, KeepBagsOpen, QuestSort, MaterialsCore, MaterialsPanel, Materials, Bewsh, MouseoverMacros, OptionsKit, OptionsBags, OptionsMouseover, Options, MinimapButton, EspiUtils.
+Files (TOC order): Util, Core, Widgets, Reminder, Banner, Food, TimedReminders, ClassBuffs, BagPlan, BagRulesCore, BagSort, BagRules, QuestSort, MaterialsCore, MaterialsPanel, Materials, Bewsh, MouseoverMacros, OptionsKit, OptionsBags, OptionsMouseover, Options, MinimapButton, EspiUtils.
 
 ## Shared rules
 
@@ -87,14 +87,10 @@ Non-boolean saved values fall back to the default. Settings page "Reset all" als
 
 Shared handler. `on`/`off` set enabled and say so. The value word (`lead` or `interval`) sets the number. `test` previews. No word or `status` prints enabled state and detail. Anything else prints usage. A bad number prints the range message and changes nothing. All values must be whole numbers.
 
-### Toggle commands (Keep, Quest sort)
-
-No argument toggles. `on`, `off`, `status` as named.
-
 ### Utilities other modules rely on
 
 - `AfterCombat(key, fn)`: runs now out of combat, else once at `PLAYER_REGEN_ENABLED`; the same key queued twice keeps the later fn. Used by Quest sort, Mouseover sync and others.
-- `WhenFrame`: attaches to a Blizzard frame now, or after its owner addon loads. Reports once if the frame never appears (Raw Materials stays silent: its commands work without the panel).
+- `WhenFrame`: attaches to a Blizzard frame now, or after its owner addon loads. If the frame never appears, runs the module's `missing` function once. Raw Materials gives none and stays silent: its commands work without the panel.
 - `Debounce`: collapses bursts of events into one call.
 - Aura "secret values": when the client hides aura data (`C_Secrets.ShouldAurasBeSecret`, `issecretvalue`), Food and Rebuff show nothing rather than guess.
 
@@ -104,7 +100,7 @@ Stored format. Changes to key names, shapes or meaning of anything below are one
 
 ### Variables
 
-TOC: `SavedVariables: EspiUtilsAccountDB, EspiBagRulesDB, MouseoverMacrosDB`; `SavedVariablesPerCharacter: EspiUtilsDB, KeepBagsOpenDB`. The last three exist only so legacy settings can be read and copied (see Legacy migration). They are never written by the addon.
+TOC: `SavedVariables: EspiUtilsAccountDB, EspiBagRulesDB, MouseoverMacrosDB`; `SavedVariablesPerCharacter: EspiUtilsDB`. `EspiBagRulesDB` and `MouseoverMacrosDB` exist only so legacy settings can be read and copied (see Legacy migration). They are never written by the addon.
 
 Each module's init gets only its own table from the two below. The module list in `EspiUtils.lua` names it (`store`, `table`), and a missing or non-table value becomes `{}` first. The settings window has none.
 
@@ -116,12 +112,9 @@ Each module's init gets only its own table from the two below. The module list i
 | `food` | `{ enabled, hideResting, lead }` |
 | `rebuff` | `{ enabled, hideResting, lead }` |
 | `timedReminders.<posture\|water\|standup>` | `{ enabled, minutes, lastShown }` (`lastShown` is the server time in seconds the interval counts from: when the alert last appeared or the interval restarted, or, after a snooze, the time that makes the next one due 5 minutes later) |
-| `keep` | `{ enabled, reagent, want, blocked }` |
 | `questSort` | `{ enabled, order }` |
 | `materials` | `{ enabled, showPanel, countBank, useIntermediates, expandOthers, recipes, list }` |
-| `migrated` | `{ keep = true }` once legacy data was copied or the module had real settings of its own |
-| `legacyDefaults` | `{ keep = {...} }` the defaults as saved, without `want` and `blocked`, while still waiting for legacy data |
-| `legacyReplaced` | `{ keep = {...} }` the untouched table a legacy copy replaced (backup, never read) |
+| `keep`, and a `keep` entry in `migrated`, `legacyDefaults` and `legacyReplaced` | left over from the removed Keep Bags Open module; not read or written. Do not reuse the name `keep`. The old addon's own `KeepBagsOpenDB` is no longer listed in the TOC, so this addon's saved copy of it is gone after the next save |
 
 ### `EspiUtilsAccountDB` (account-wide)
 
@@ -146,7 +139,7 @@ Each module's init gets only its own table from the two below. The module list i
 - Character: 1 sets `food.hideResting` true for existing characters (it became default-on); 2 drops the pre-banner food tile position (`x`, `y`); 3 moves Food's top-level `enabled`, `hideResting`, `lead` into `food`.
 - Account: 1 moves the 1.7 to 1.9 `tiles.banner` position to `banner` and drops `tiles`.
 - Going back to a version older than 1.14.0 resets Food's settings to defaults (they moved to `EspiUtilsDB.food`).
-- Bag Rules and Keep Bags Open still read their legacy shapes themselves, because migrated legacy data arrives on a later load than the schema migrations (see below).
+- Bag Rules still reads its legacy shapes itself, because migrated legacy data arrives on a later load than the schema migrations (see below).
 
 ### Fallback to defaults (`Util.lua`)
 
@@ -163,21 +156,20 @@ Each module's init gets only its own table from the two below. The module list i
 | Quest sort | `order` must be `"asc"` or `"desc"` |
 | Banner | `x`/`y` must both be numbers; `scale` must be 0.5 to 2; else removed |
 | Bag Rules | missing keys filled only (no type check). `order` is validated separately; an invalid order is rebuilt (see Bag Rules) |
-| Keep Bags Open | missing keys filled only (no type check) |
 | Mouseover | a spell's `kind` that is not `help` or `harm` becomes `help`; entries are otherwise trusted |
 | Materials list | `list` is rebuilt: entries need a numeric `recipeID`, `count` becomes a whole number 1 to 9999, one entry per recipe (counts of duplicates are summed, capped at 9999), `name` kept only if a string |
 
-Bag Rules, Keep Bags Open and Mouseover do not fully apply the typed rule; this is current behavior, not intent.
+Bag Rules and Mouseover do not fully apply the typed rule; this is current behavior, not intent.
 
-### Legacy migration (EspiBagRules, KeepBagsOpen, MouseoverMacros)
+### Legacy migration (EspiBagRules, MouseoverMacros)
 
-- A legacy-replacing module (bags, keep, mouseover) stays off while its old addon is enabled. Its command prints "<Title> is off: disable the old <Addon> addon in the AddOns list and /reload." Its settings page shows only an Off note with that reason.
+- A legacy-replacing module (bags, mouseover) stays off while its old addon is enabled. Its command prints "<Title> is off: disable the old <Addon> addon in the AddOns list and /reload." Its settings page shows only an Off note with that reason.
 - Enabled check: `C_AddOns.DoesAddOnExist` and `GetAddOnEnableState(name, player) > 0`, else `IsAddOnLoaded`. Nothing is created or copied while the old addon is enabled.
-- Copy: when the old addon is disabled, the module table has no real data (`bags`, `keep`: empty, or still equal to `legacyDefaults[key]` ignoring `log`, `want` and `blocked`; `mouseover`: no non-empty class list) and the old saved variable (`EspiBagRulesDB`, `KeepBagsOpenDB`, `MouseoverMacrosDB`) holds real data (`mouseover`: a non-empty class list; the others: a non-empty table), it is deep-copied in and "<Title>: settings copied from <Addon>." is printed.
-- `bags`, `keep`: after each init without real data, the table is recorded in `legacyDefaults[key]`. A non-empty table without a record counts as changed. The table a copy replaces is kept in `legacyReplaced[key]`; there is no restore command.
+- Copy: when the old addon is disabled, the module table has no real data (`bags`: empty, or still equal to `legacyDefaults[key]` ignoring `log`; `mouseover`: no non-empty class list) and the old saved variable (`EspiBagRulesDB`, `MouseoverMacrosDB`) holds real data (`mouseover`: a non-empty class list; `bags`: a non-empty table), it is deep-copied in and "<Title>: settings copied from <Addon>." is printed.
+- `bags`: after each init without real data, the table is recorded in `legacyDefaults[key]`. A non-empty table without a record counts as changed. The table a copy replaces is kept in `legacyReplaced[key]`; there is no restore command.
 - Retried on every load until the module has real data, then `migrated[key]` is set and the copy never runs again.
 - WoW only loads an old addon's variables while that addon is enabled, so players must log in once with both enabled, then disable the old one and `/reload` (README says this).
-- Storage after migration: bags in `EspiUtilsAccountDB.bags`, mouseover in `EspiUtilsAccountDB.mouseover`, keep in `EspiUtilsDB.keep`.
+- Storage after migration: bags in `EspiUtilsAccountDB.bags`, mouseover in `EspiUtilsAccountDB.mouseover`.
 
 ## Client support
 
@@ -194,7 +186,6 @@ Per module, what happens when an API is missing:
 | Boosh | none | `C_ChatInfo.SendChatMessage` else `SendChatMessage`; `C_ChatInfo.InChatMessagingLockdown` (missing means chat is never locked); `LE_PARTY_CATEGORY_INSTANCE` (missing means no instance chat) |
 | Minimap button | none | shown on every client, no compartment needed. Addon compartment entry is retail only (TOC fields) |
 | Bag Rules | `ItemLocation`: `sort`/`preview` say "this client has no ItemLocation API" | `BagItemAutoSortButton` (missing prints "Clean Up button not found, use /espiutils bags sort"); combined-bag APIs (fall back to slot order); `/espiutils bags probe` lists every API it uses that the client lacks |
-| Keep Bags Open | container and bag frame APIs | reagent bag (`Enum.BagIndex.ReagentBag`, nil on Forever: option has no effect); keyring (only tracked where `KEYRING_CONTAINER` and `C_ActionBar.ShouldShowKeyring` say so); `ContainerFrame_AllowedToOpenBags` (missing means always allowed) |
 | Quest sort | the full `C_QuestLog` set it calls (log, watches, tags, `GetQuestDifficultyLevel`) and `C_PlayerInfo.GetContentDifficultyQuestForPlayer`: no Sort button or automatic sorting; `on`, `sort` and `keepeasy` print "this game client isn't supported." | scaled level nil for a quest (its plain level is used); quest events under `pcall`; tracker frame `ObjectiveTrackerFrame` (missing prints a note and the command still works); `Constants.QuestWatchConsts` (missing means no cap); `C_SuperTrack` (missing means no waypoint to keep) |
 | Raw Materials | Dragonflight-era `C_TradeSkillUI` (`GetAllRecipeIDs`, `GetRecipeInfo`, `GetRecipeSchematic`, `GetBaseProfessionInfo`): no panel, no indexing, `mats list` prints "the craft list is empty; ..." or, with entries, "no reagents found for the craft list.", other `mats` commands need `ProfessionsFrame` | `Enum.CraftingReagentType` (basic slots typed differently are still read); `IsTradeSkillLinked`, `IsTradeSkillGuild`, `IsTradeSkillGuildMember`, `IsNPCCrafting` (missing means the window counts as your own); `IsDataSourceChanging` (missing means never changing) |
 | Mouseover Macros | macro API | `C_SpellBook` (missing means an empty spellbook: no name correction, no picker list; typed names are used as typed) |
@@ -376,30 +367,6 @@ Sort rules:
 - Debug timing: every tick is timed, including ticks spent waiting for item locks. A tick that issues moves, or that starts more than 100 ms after the previous tick ended, logs its moves, its own time in ms and the ms since the previous tick (frames drawn in between, so bag redraws show there). Lock-wait ticks are labelled "waiting for locks after step N". The result line, and the "sort stopped" line when a sort gives up or errors, adds the slowest step and the longest gap.
 - Log lines persist in the account DB: kept to the last 200, trimmed in batches once past 250. Written to disk on `/reload` or logout.
 
-## Keep Bags Open (`KeepBagsOpen.lua`)
-
-Purpose: reopen bags that the game closed (vendor, mail, Escape closing another window). Bags the player closes stay closed.
-
-Settings (`EspiUtilsDB.keep`):
-
-| Name | Default | Effect |
-|---|---|---|
-| `enabled` | true | master switch |
-| `reagent` | true | include the reagent bag (no effect where there is none) |
-| `want` | `{}` | bag IDs to keep open, saved as the player opens and closes bags |
-| `blocked` | `{}` | newest first, max 10 entries of actions the game blocked, for bug reports |
-
-Commands: `/espiutils keep [on | off | status | blocked | blocked clear]`. No argument toggles. Turning on makes whatever bags are open the wanted set; if none are open it keeps the saved set, and with no saved set says "on. No bags are open; open the ones you want kept." `status` prints the count.
-
-Behavior:
-
-- Post-hooks only; never replaces `CloseAllBags` or `CloseAllWindows` (that would taint Escape and block `HideUIPanel` in combat).
-- A toggle made by the player is recorded next frame; closes seen in the same batch from the game are not recorded.
-- Never reopens in combat: missing wanted bags are held and reopened at `PLAYER_REGEN_ENABLED`. A toggle made meanwhile does not drop them.
-- When the game is not allowing bags (center panels, hidden UI, cinematics) it waits for an unblock signal (panel hidden, windows closed, UI shown); falls back to a 0.5 s poll, at most 10 retries.
-- Turning `reagent` off stops wanting the reagent bag without opening or closing it. Turning it on wants the reagent bag if it is open.
-- The "disable this addon?" popup for a blocked `RunBinding()` is suppressed (no popup, no chat line) once bags have been reopened, even after the frame that passed the key has closed; the block is still saved for `blocked`. Any other block shows the popup.
-
 ## Quest Tracker sorting (`QuestSort.lua`)
 
 Purpose: order the quest tracker by quest level. Uses the scaled level that sets the quest's colour where the client scales quests, else the quest's level.
@@ -517,7 +484,6 @@ What the addon deliberately does not do, as far as the code, README and CHANGELO
 - Rebuff does not track classes without an entry in its table, and it reports nothing for a gone Paladin blessing. It never casts for the player.
 - Rebuff and Food show nothing when the client hides aura data.
 - Bag Rules does not sort in combat, does not touch bags marked "Ignore this bag", and never overrides Shift-click Clean Up. It does not delete or sell anything.
-- Keep Bags Open does not replace Blizzard bag-closing functions, and does not open bags in combat.
 - Quest sort does not add or remove tracked quests when automatic (only `sort` and `keepeasy` change what is tracked), and does not change tracker order in combat.
 - Raw Materials does not craft anything, and does not know recipes of a profession you have not opened on this character.
 - Mouseover Macros does not touch macros it did not write, and does not manage account macros.

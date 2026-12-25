@@ -21,7 +21,7 @@ end
 -- "account" (EspiUtilsAccountDB). table: its name there; renaming one loses the player's settings.
 -- A module without a store gets nothing.
 -- legacy: the standalone addon this module replaced. Running both would double-hook the same
--- buttons and bag frames, so the module stays off while the old addon is enabled.
+-- buttons, so the module stays off while the old addon is enabled.
 -- addon: the old addon's name; db: its saved variable;
 -- hasData: whether a module table holds real settings. runtime: for a module whose init fills an
 -- empty table with defaults, the keys it writes by itself while running, which are not settings the
@@ -36,10 +36,6 @@ local MODULES = {
     { key = "bags", title = "Bag Rules", init = EspiUtils.InitBagRules, store = "account", table = "bags",
         legacy = { addon = "EspiBagRules", db = "EspiBagRulesDB", hasData = HasEntries,
             runtime = { log = true } } },
-    { key = "keep", title = "Keep Bags Open", init = EspiUtils.InitKeepBagsOpen, store = "settings",
-        table = "keep",
-        legacy = { addon = "KeepBagsOpen", db = "KeepBagsOpenDB", hasData = HasEntries,
-            runtime = { want = true, blocked = true } } },
     { key = "quests", title = "Quest sort", init = EspiUtils.InitializeQuestSort, store = "settings",
         table = "questSort" },
     { key = "materials", title = "Materials", plural = true, init = EspiUtils.InitializeMaterials,
@@ -260,9 +256,6 @@ local COMMANDS = {
     { names = { "mats", "materials" }, options = "materials",
         usage = "mats " .. Usage("Materials") .. " - raw materials of the selected recipe or the craft list",
         run = function(action, value) EspiUtils.HandleMaterialsCommand(action, value) end },
-    { names = { "keep", "keepbags" }, options = "keep",
-        run = function(action, value) EspiUtils.HandleKeepBagsCommand(action, value) end,
-        usage = "keep " .. Usage("Keep") },
     { names = { "mouseover", "mo" }, options = "mouseover",
         run = function(action, value) EspiUtils.HandleMouseoverCommand(action, value) end,
         usage = "mouseover [add | harm | del | list | sync] <spells>" },
@@ -320,9 +313,6 @@ end
 SLASH_ESPIUTILS_BAGS1 = "/bagrules"
 SLASH_ESPIUTILS_BAGS2 = "/brules"
 SlashCmdList.ESPIUTILS_BAGS = Standalone("bags")
-SLASH_ESPIUTILS_KEEP1 = "/keepbags"
-SLASH_ESPIUTILS_KEEP2 = "/kbo"
-SlashCmdList.ESPIUTILS_KEEP = Standalone("keep")
 SLASH_ESPIUTILS_MO1 = "/momacro"
 SLASH_ESPIUTILS_MO2 = "/mouseovermacros"
 SlashCmdList.ESPIUTILS_MO = Standalone("mouseover")
@@ -351,7 +341,7 @@ end
 -- Run in order, once per saved table: its schema field counts how many have run. Append only,
 -- never reorder or remove: a save from any older version must still upgrade. Each one should
 -- be safe to run twice (a hand-edited schema). Data the legacy Migrate copies in arrives on a
--- later load, so BagRules and KeepBagsOpen still read their old shapes themselves.
+-- later load, so BagRules still reads its old shapes itself.
 local CHARACTER_MIGRATIONS = {
     -- 1: Food's hideResting started defaulting to on; existing characters were carried over.
     function(db)

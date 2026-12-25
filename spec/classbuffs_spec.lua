@@ -476,6 +476,45 @@ describe("ClassBuffs", function()
             assert.equals(1, w.updates)
         end)
 
+        it("listens for spell data only while a tracked name is missing", function()
+            Load({ class = "PRIEST" })
+            local owner = events.owner.SPELLS_CHANGED
+            assert.is_nil(owner.registered.SPELL_DATA_LOAD_RESULT)
+            local loaded = false
+            _G.C_Spell.GetSpellName = function(id) return (loaded or id ~= 588) and SPELLS[id] or nil end
+            Fire("SPELLS_CHANGED")
+            timer.Flush()
+            assert.is_true(owner.registered.SPELL_DATA_LOAD_RESULT)
+            Give("player", "Power Word: Fortitude")
+            assert.is_nil((Evaluate()))
+            local before = w.updates
+            Fire("SPELL_DATA_LOAD_RESULT", 1) -- some other addon's spell
+            timer.Flush()
+            assert.equals(before, w.updates)
+            loaded = true
+            Fire("SPELL_DATA_LOAD_RESULT", 588)
+            timer.Flush()
+            assert.equals(before + 1, w.updates)
+            assert.is_nil(owner.registered.SPELL_DATA_LOAD_RESULT)
+            assert.equals("Inner Fire missing", (Evaluate()))
+        end)
+
+        it("hides and rereads the auras when the restriction changes", function()
+            Load({ class = "PRIEST" })
+            Give("player", "Power Word: Fortitude")
+            Give("player", "Inner Fire")
+            assert.is_nil((Evaluate()))
+            local dismissed = {}
+            addon.Banner.Dismiss = function(key) dismissed[#dismissed + 1] = key end
+            w.units.player.auras["Inner Fire"] = nil
+            Fire("ADDON_RESTRICTION_STATE_CHANGED")
+            assert.same({ "rebuff" }, dismissed)
+            local before = w.updates
+            timer.Flush()
+            assert.equals(before + 1, w.updates)
+            assert.equals("Inner Fire missing", (Evaluate()))
+        end)
+
         it("registers nothing for a class without tracked buffs", function()
             Load({ class = "ROGUE" })
             assert.is_false(addon.Rebuff.HasBuffs())

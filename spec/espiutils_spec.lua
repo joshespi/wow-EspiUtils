@@ -2,20 +2,18 @@ local helpers = require "helpers"
 
 local GLOBALS = { "CreateFrame", "C_AddOns", "IsAddOnLoaded", "GetAddOnMetadata", "UnitName", "CopyTable",
     "strtrim", "geterrorhandler", "xpcall", "SlashCmdList", "EspiUtilsDB", "EspiUtilsAccountDB",
-    "EspiBagRulesDB", "KeepBagsOpenDB", "MouseoverMacrosDB", "EspiUtils_OnCompartmentClick",
+    "EspiBagRulesDB", "MouseoverMacrosDB", "EspiUtils_OnCompartmentClick",
     "EspiUtils_OnCompartmentEnter", "EspiUtils_OnCompartmentLeave", "SLASH_ESPIUTILS1", "SLASH_ESPIUTILS2",
-    "SLASH_ESPIUTILS_BAGS1", "SLASH_ESPIUTILS_BAGS2", "SLASH_ESPIUTILS_KEEP1", "SLASH_ESPIUTILS_KEEP2",
+    "SLASH_ESPIUTILS_BAGS1", "SLASH_ESPIUTILS_BAGS2",
     "SLASH_ESPIUTILS_MO1", "SLASH_ESPIUTILS_MO2" }
 
-local INIT_ORDER = { "general", "banner", "food", "timed", "rebuff", "bags", "keep", "quests", "materials",
+local INIT_ORDER = { "general", "banner", "food", "timed", "rebuff", "bags", "quests", "materials",
     "mouseover", "boosh", "minimap", "options" }
 
--- The three modules that replaced a standalone addon.
+-- The modules that replaced a standalone addon.
 local LEGACY = {
     { key = "bags", old = "EspiBagRules", db = "EspiBagRulesDB", title = "Bag Rules", account = true,
         data = { order = { 2, 1 }, nested = { on = true } } },
-    { key = "keep", old = "KeepBagsOpen", db = "KeepBagsOpenDB", title = "Keep Bags Open",
-        data = { enabled = false, want = { [1] = true } } },
     { key = "mouseover", old = "MouseoverMacros", db = "MouseoverMacrosDB", title = "Mouseover Macros",
         account = true, data = { spells = { PRIEST = { { name = "Renew", kind = "help" } } } } },
 }
@@ -72,7 +70,6 @@ describe("EspiUtils.lua", function()
             InitializeTimedReminders = Init("timed"),
             InitializeRebuff = Init("rebuff"),
             InitBagRules = Init("bags"),
-            InitKeepBagsOpen = Init("keep"),
             InitializeQuestSort = Init("quests"),
             InitializeMaterials = Init("materials"),
             InitMouseover = Init("mouseover"),
@@ -83,7 +80,6 @@ describe("EspiUtils.lua", function()
             HandleRebuffCommand = Record("rebuff"),
             HandleTimedReminderCommand = Record("timed"),
             HandleBagsCommand = Record("bags"),
-            HandleKeepBagsCommand = Record("keep"),
             HandleMouseoverCommand = Record("mouseover"),
             HandleQuestSortCommand = Record("quests"),
             HandleMaterialsCommand = Record("materials"),
@@ -174,7 +170,6 @@ describe("EspiUtils.lua", function()
             assert.are.equal(settings.timedReminders, Args("timed")[1])
             assert.are.equal(settings.rebuff, Args("rebuff")[1])
             assert.are.equal(account.bags, Args("bags")[1])
-            assert.are.equal(settings.keep, Args("keep")[1])
             assert.are.equal(settings.questSort, Args("quests")[1])
             assert.are.equal(settings.materials, Args("materials")[1])
             assert.are.equal(account.mouseover, Args("mouseover")[1])
@@ -196,7 +191,6 @@ describe("EspiUtils.lua", function()
                 { "timed", "EspiUtilsDB", "timedReminders" },
                 { "rebuff", "EspiUtilsDB", "rebuff" },
                 { "bags", "EspiUtilsAccountDB", "bags" },
-                { "keep", "EspiUtilsDB", "keep" },
                 { "quests", "EspiUtilsDB", "questSort" },
                 { "materials", "EspiUtilsDB", "materials" },
                 { "mouseover", "EspiUtilsAccountDB", "mouseover" },
@@ -214,6 +208,17 @@ describe("EspiUtils.lua", function()
                 assert.are.equal(_G[root][key], Args(name)[1], name)
                 assert.are.equal(key, Args(name)[1].marker, name)
             end
+        end)
+
+        it("leaves the removed Keep Bags Open module's saved data alone", function()
+            local old = { schema = 3, keep = { enabled = true, want = { 0, 1 }, blocked = {} },
+                migrated = { keep = true }, legacyReplaced = { keep = { enabled = false } },
+                legacyDefaults = { keep = { enabled = true } } }
+            _G.EspiUtilsDB = DeepCopy(old)
+            Load()
+            assert.are.same(INIT_ORDER, RanNames())
+            for key, value in pairs(old) do assert.are.same(value, _G.EspiUtilsDB[key], key) end
+            assert.are.same({}, addon.messages)
         end)
 
         it("replaces a module's saved value that isn't a table", function()
@@ -482,138 +487,128 @@ describe("EspiUtils.lua", function()
             end)
         end
 
-        -- The real inits fill the empty table with defaults, so from the second load on it is
-        -- never empty. fill: such an init. play: what the module saves by itself while played with.
-        -- change: something only the player does.
-        local FILLED = {
-            { module = LEGACY[1],
-                fill = function(db)
-                    if db.enabled == nil then db.enabled = true end
-                    db.order = db.order or { top = { 1, 2 }, bottom = { 3 } }
-                    db.log = db.log or {}
-                end,
-                play = function(db) db.log[1] = "sorted" end,
-                change = function(db) db.order.top[1], db.order.top[2] = 2, 1 end },
-            { module = LEGACY[2],
-                fill = function(db)
-                    if db.enabled == nil then db.enabled = true end
-                    if db.reagent == nil then db.reagent = true end
-                    db.want, db.blocked = db.want or {}, db.blocked or {}
-                end,
-                play = function(db) db.want, db.blocked[1] = { 0, 1 }, { func = "UseItem()" } end,
-                change = function(db) db.reagent = false end },
-        }
-        for _, case in ipairs(FILLED) do
-            local module = case.module
+        -- The real init fills the empty table with defaults, so from the second load on it is
+        -- never empty.
+        describe("bags filled with defaults", function()
+            local module = LEGACY[1]
             local key, db = module.key, module.db
             local copied = ("%s: settings copied from %s."):format(module.title, module.old)
 
-            describe(key .. " filled with defaults", function()
-                before_each(function() onInit[key] = case.fill end)
+            -- Such an init.
+            local function Fill(settings)
+                if settings.enabled == nil then settings.enabled = true end
+                settings.order = settings.order or { top = { 1, 2 }, bottom = { 3 } }
+                settings.log = settings.log or {}
+            end
+            -- What the module saves by itself while played with.
+            local function Play(settings) settings.log[1] = "sorted" end
+            -- Something only the player does.
+            local function Change(settings) settings.order.top[1], settings.order.top[2] = 2, 1 end
 
-                it("copies over untouched defaults and keeps a backup", function()
-                    Load()
-                    Load()
-                    assert.is_nil(Store(module).migrated[key])
-                    case.play(Store(module)[key])
-                    local before = DeepCopy(Store(module)[key])
-                    onInit[key] = nil -- to see exactly what was copied
-                    _G[db] = DeepCopy(module.data)
-                    Load()
-                    assert.are.same(module.data, Store(module)[key])
-                    assert.are.same(before, Store(module).legacyReplaced[key])
-                    assert.is_true(Store(module).migrated[key])
-                    assert.is_nil(Store(module).legacyDefaults[key])
-                    assert.are.same({ copied }, addon.messages)
+            before_each(function() onInit[key] = Fill end)
 
-                    Store(module)[key].mine = true
-                    Load()
-                    assert.is_true(Store(module)[key].mine)
-                    assert.are.same(before, Store(module).legacyReplaced[key])
-                    assert.are.same({}, addon.messages)
-                end)
+            it("copies over untouched defaults and keeps a backup", function()
+                Load()
+                Load()
+                assert.is_nil(Store(module).migrated[key])
+                Play(Store(module)[key])
+                local before = DeepCopy(Store(module)[key])
+                onInit[key] = nil -- to see exactly what was copied
+                _G[db] = DeepCopy(module.data)
+                Load()
+                assert.are.same(module.data, Store(module)[key])
+                assert.are.same(before, Store(module).legacyReplaced[key])
+                assert.is_true(Store(module).migrated[key])
+                assert.is_nil(Store(module).legacyDefaults[key])
+                assert.are.same({ copied }, addon.messages)
 
-                it("copies after a session with both addons enabled", function()
-                    Load()
-                    enabled[module.old] = true
-                    _G[db] = DeepCopy(module.data)
-                    Load()
-                    enabled[module.old] = nil
-                    onInit[key] = nil
-                    Load()
-                    assert.are.same(module.data, Store(module)[key])
-                    assert.are.same({ copied }, addon.messages)
-                end)
-
-                it("never copies over a changed setting", function()
-                    Load()
-                    case.change(Store(module)[key])
-                    local changed = DeepCopy(Store(module)[key])
-                    _G[db] = DeepCopy(module.data)
-                    Load()
-                    assert.are.same(changed, Store(module)[key])
-                    assert.is_true(Store(module).migrated[key])
-                    assert.is_nil(Store(module).legacyReplaced)
-                    assert.are.same({}, addon.messages)
-                end)
-
-                it("remembers a change even if it is undone later", function()
-                    Load()
-                    local defaults = DeepCopy(Store(module)[key])
-                    case.change(Store(module)[key])
-                    Load()
-                    Store(module)[key] = DeepCopy(defaults)
-                    _G[db] = DeepCopy(module.data)
-                    Load()
-                    assert.are.same(defaults, Store(module)[key])
-                    assert.are.same({}, addon.messages)
-                end)
-
-                it("still counts as untouched when a later version adds a default", function()
-                    Load()
-                    onInit[key] = function(settings)
-                        case.fill(settings)
-                        settings.added = true
-                    end
-                    Load()
-                    onInit[key] = nil
-                    _G[db] = DeepCopy(module.data)
-                    Load()
-                    assert.are.same(module.data, Store(module)[key])
-                    assert.is_true(Store(module).legacyReplaced[key].added)
-                end)
-
-                it("treats defaults saved before they were recorded as changed", function()
-                    _G.EspiUtilsDB, _G.EspiUtilsAccountDB = {}, {}
-                    Store(module)[key] = {}
-                    case.fill(Store(module)[key])
-                    local saved = DeepCopy(Store(module)[key])
-                    _G[db] = DeepCopy(module.data)
-                    Load()
-                    assert.are.same(saved, Store(module)[key])
-                    assert.is_true(Store(module).migrated[key])
-                end)
-
-                it("leaves an already migrated player alone", function()
-                    _G.EspiUtilsDB, _G.EspiUtilsAccountDB = {}, {}
-                    Store(module).migrated = { [key] = true }
-                    Store(module)[key] = {}
-                    case.fill(Store(module)[key])
-                    local saved = DeepCopy(Store(module)[key])
-                    _G[db] = DeepCopy(module.data)
-                    Load()
-                    Load()
-                    assert.are.same(saved, Store(module)[key])
-                    assert.are.same({ [key] = true }, Store(module).migrated)
-                    assert.is_nil(Store(module).legacyDefaults)
-                    assert.is_nil(Store(module).legacyReplaced)
-                    assert.are.same({}, addon.messages)
-                end)
+                Store(module)[key].mine = true
+                Load()
+                assert.is_true(Store(module)[key].mine)
+                assert.are.same(before, Store(module).legacyReplaced[key])
+                assert.are.same({}, addon.messages)
             end)
-        end
+
+            it("copies after a session with both addons enabled", function()
+                Load()
+                enabled[module.old] = true
+                _G[db] = DeepCopy(module.data)
+                Load()
+                enabled[module.old] = nil
+                onInit[key] = nil
+                Load()
+                assert.are.same(module.data, Store(module)[key])
+                assert.are.same({ copied }, addon.messages)
+            end)
+
+            it("never copies over a changed setting", function()
+                Load()
+                Change(Store(module)[key])
+                local changed = DeepCopy(Store(module)[key])
+                _G[db] = DeepCopy(module.data)
+                Load()
+                assert.are.same(changed, Store(module)[key])
+                assert.is_true(Store(module).migrated[key])
+                assert.is_nil(Store(module).legacyReplaced)
+                assert.are.same({}, addon.messages)
+            end)
+
+            it("remembers a change even if it is undone later", function()
+                Load()
+                local defaults = DeepCopy(Store(module)[key])
+                Change(Store(module)[key])
+                Load()
+                Store(module)[key] = DeepCopy(defaults)
+                _G[db] = DeepCopy(module.data)
+                Load()
+                assert.are.same(defaults, Store(module)[key])
+                assert.are.same({}, addon.messages)
+            end)
+
+            it("still counts as untouched when a later version adds a default", function()
+                Load()
+                onInit[key] = function(settings)
+                    Fill(settings)
+                    settings.added = true
+                end
+                Load()
+                onInit[key] = nil
+                _G[db] = DeepCopy(module.data)
+                Load()
+                assert.are.same(module.data, Store(module)[key])
+                assert.is_true(Store(module).legacyReplaced[key].added)
+            end)
+
+            it("treats defaults saved before they were recorded as changed", function()
+                _G.EspiUtilsDB, _G.EspiUtilsAccountDB = {}, {}
+                Store(module)[key] = {}
+                Fill(Store(module)[key])
+                local saved = DeepCopy(Store(module)[key])
+                _G[db] = DeepCopy(module.data)
+                Load()
+                assert.are.same(saved, Store(module)[key])
+                assert.is_true(Store(module).migrated[key])
+            end)
+
+            it("leaves an already migrated player alone", function()
+                _G.EspiUtilsDB, _G.EspiUtilsAccountDB = {}, {}
+                Store(module).migrated = { [key] = true }
+                Store(module)[key] = {}
+                Fill(Store(module)[key])
+                local saved = DeepCopy(Store(module)[key])
+                _G[db] = DeepCopy(module.data)
+                Load()
+                Load()
+                assert.are.same(saved, Store(module)[key])
+                assert.are.same({ [key] = true }, Store(module).migrated)
+                assert.is_nil(Store(module).legacyDefaults)
+                assert.is_nil(Store(module).legacyReplaced)
+                assert.are.same({}, addon.messages)
+            end)
+        end)
 
         it("records and backs up nothing for mouseover", function()
-            local module = LEGACY[3]
+            local module = LEGACY[2]
             onInit.mouseover = function(settings) settings.spells = settings.spells or {} end
             Load()
             _G.MouseoverMacrosDB = DeepCopy(module.data)
@@ -635,7 +630,7 @@ describe("EspiUtils.lua", function()
         end)
 
         it("fills an empty mouseover class list from the old data", function()
-            local module = LEGACY[3]
+            local module = LEGACY[2]
             _G.EspiUtilsAccountDB = { mouseover = { spells = { PRIEST = {} } } }
             _G.MouseoverMacrosDB = DeepCopy(module.data)
             Load()
@@ -651,10 +646,9 @@ describe("EspiUtils.lua", function()
 
         it("falls back to IsAddOnLoaded without C_AddOns", function()
             _G.C_AddOns = nil
-            _G.IsAddOnLoaded = function(name) return name == "KeepBagsOpen" end
+            _G.IsAddOnLoaded = function(name) return name == "EspiBagRules" end
             Load()
-            assert.are.equal("legacy", addon.offReason.keep)
-            assert.is_true(addon.ready.bags)
+            assert.are.equal("legacy", addon.offReason.bags)
             assert.is_true(addon.ready.mouseover)
         end)
     end)
@@ -662,7 +656,6 @@ describe("EspiUtils.lua", function()
     describe("off modules' commands", function()
         local COMMANDS = {
             bags = { { "ESPIUTILS_BAGS", "sort" }, { "ESPIUTILS", "bags sort" }, { "ESPIUTILS", "bag" } },
-            keep = { { "ESPIUTILS_KEEP", "status" }, { "ESPIUTILS", "keep on" }, { "ESPIUTILS", "keepbags" } },
             mouseover = { { "ESPIUTILS_MO", "list" }, { "ESPIUTILS", "mouseover list" }, { "ESPIUTILS", "mo" } },
         }
 
@@ -763,7 +756,7 @@ describe("EspiUtils.lua", function()
     describe("a failing init", function()
         local TITLES = {
             food = "The food reminder", timed = "Timed reminders", rebuff = "Rebuff reminders", bags = "Bag Rules",
-            keep = "Keep Bags Open", quests = "Quest sort", materials = "Materials", mouseover = "Mouseover Macros",
+            quests = "Quest sort", materials = "Materials", mouseover = "Mouseover Macros",
             boosh = "Boosh", minimap = "The minimap button", options = "The settings window",
         }
 
@@ -791,10 +784,9 @@ describe("EspiUtils.lua", function()
         local refresh = { "refresh" }
 
         it("registers the slash words", function()
-            assert.are.same({ "/espiutils", "/espi", "/bagrules", "/brules", "/keepbags", "/kbo", "/momacro",
+            assert.are.same({ "/espiutils", "/espi", "/bagrules", "/brules", "/momacro",
                 "/mouseovermacros" }, { _G.SLASH_ESPIUTILS1, _G.SLASH_ESPIUTILS2, _G.SLASH_ESPIUTILS_BAGS1,
-                _G.SLASH_ESPIUTILS_BAGS2, _G.SLASH_ESPIUTILS_KEEP1, _G.SLASH_ESPIUTILS_KEEP2,
-                _G.SLASH_ESPIUTILS_MO1, _G.SLASH_ESPIUTILS_MO2 })
+                _G.SLASH_ESPIUTILS_BAGS2, _G.SLASH_ESPIUTILS_MO1, _G.SLASH_ESPIUTILS_MO2 })
         end)
 
         it("passes the lowercased action and the value with its case", function()
@@ -817,14 +809,12 @@ describe("EspiUtils.lua", function()
         it("gives the legacy modules the lowercased action and the value as typed", function()
             Check("bags Group Junk OFF", { "bags", "group", "Junk OFF" }, refresh)
             Check("bag", { "bags", "", "" }, refresh)
-            Check("keep Blocked  Clear", { "keep", "blocked", "Clear" }, refresh)
-            Check("keepbags ON", { "keep", "on", "" }, refresh)
             Check("mouseover add Flash Heal", { "mouseover", "add", "Flash Heal" }, refresh)
             Check("mo Harm Smite", { "mouseover", "harm", "Smite" }, refresh)
         end)
 
         it("takes the standalone addons' short commands", function()
-            for list, key in pairs({ ESPIUTILS_BAGS = "bags", ESPIUTILS_KEEP = "keep", ESPIUTILS_MO = "mouseover" }) do
+            for list, key in pairs({ ESPIUTILS_BAGS = "bags", ESPIUTILS_MO = "mouseover" }) do
                 assert.are.same({ { key, "add", "Flash Heal" }, refresh }, (Slash(list, "  Add Flash Heal ")))
                 assert.are.same({ { key, "", "" }, refresh }, (Slash(list, nil)))
                 assert.are.same({ { "open", key } }, (Slash(list, "options")))
@@ -840,7 +830,7 @@ describe("EspiUtils.lua", function()
         it("opens a module's settings page without running its command", function()
             local pages = { food = "food", rebuff = "rebuff", posture = "timed", water = "timed", standup = "timed",
                 bags = "bags", bag = "bags", quests = "quests", quest = "quests", mats = "materials",
-                materials = "materials", keep = "keep", keepbags = "keep", mouseover = "mouseover",
+                materials = "materials", mouseover = "mouseover",
                 mo = "mouseover", boosh = "bewsh", bewsh = "bewsh" }
             for word, page in pairs(pages) do
                 Check(word .. " options", { "open", page })
@@ -871,7 +861,7 @@ describe("EspiUtils.lua", function()
         end)
 
         it("still starts when the files it reads while loading failed to load", function()
-            Load(nil, { "Timed", "Bewsh", "Keep", "QuestSort", "Materials" })
+            Load(nil, { "Timed", "Bewsh", "QuestSort", "Materials" })
             assert.are.same(INIT_ORDER, RanNames())
             local _, printed = Slash("ESPIUTILS", "")
             local help = table.concat(printed, "\n")

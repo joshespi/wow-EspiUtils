@@ -1,5 +1,9 @@
 ﻿# Changelog
 
+## 1.21.0
+
+- Removed Keep Bags Open, with its settings page, its blocked-action list and the `/espiutils keep`, `/keepbags` and `/kbo` commands. It didn't work reliably and seemed to cause trouble when buying stacks from vendors. Bags open and close as the game decides again.
+
 ## 1.20.0
 
 - Sorting the quest tracker no longer clears the waypoint you're following, and leaves the quests already in order at the top alone.

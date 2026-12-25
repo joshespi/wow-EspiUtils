@@ -995,6 +995,31 @@ describe("QuestSort commands", function()
         assert.is_false(w.db.enabled)
     end)
 
+    it("on and off set sorting, also when it already is", function()
+        for _, case in ipairs({ { "on", true }, { "on", true }, { "off", false }, { "off", false } }) do
+            w.command(case[1])
+            assert.equal(case[2], w.db.enabled)
+        end
+    end)
+
+    it("status prints the state and changes nothing", function()
+        w.command("status")
+        assert.is_truthy(w.last():find("off, ", 1, true))
+        assert.is_false(w.db.enabled)
+        assert.same({ 1, 2 }, w.watches)
+        w.command("on")
+        w.command("status")
+        assert.is_truthy(w.last():find("on, ", 1, true))
+        assert.is_true(w.db.enabled)
+    end)
+
+    it("an unknown word prints the usage and changes nothing", function()
+        w.command("blocked")
+        assert.is_false(w.db.enabled)
+        assert.same({ 1, 2 }, w.watches)
+        assert.is_truthy(w.last():find(w.qs.Usage, 1, true))
+    end)
+
     it("sort sorts once, even while sorting is off", function()
         w.command("sort")
         assert.is_false(w.db.enabled)

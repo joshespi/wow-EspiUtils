@@ -275,6 +275,27 @@ describe("Food Evaluate", function()
             assert.equals(2, scans)
         end)
 
+        it("updates once when the Well Fed spell data loads, ignoring other spells", function()
+            Missing()
+            events.Fire("SPELL_DATA_LOAD_RESULT", 1)
+            assert.same({}, pushed)
+            events.Fire("SPELL_DATA_LOAD_RESULT", 19705)
+            assert.same({ "Food buff missing" }, pushed)
+            events.Fire("SPELL_DATA_LOAD_RESULT", 19705)
+            assert.equals(1, #pushed)
+        end)
+
+        it("hides when the restriction changes, then checks again on the next frame", function()
+            local dismissed = {}
+            food.Banner.Dismiss = function(key) dismissed[#dismissed + 1] = key end
+            Missing()
+            events.Fire("ADDON_RESTRICTION_STATE_CHANGED")
+            assert.same({ "food" }, dismissed)
+            assert.same({}, pushed)
+            clock.Advance(0)
+            assert.same({ "Food buff missing" }, pushed)
+        end)
+
         it("still starts on a client that raises an error for an unknown event", function()
             events = helpers.FakeEvents()
             events.unknown.ADDON_RESTRICTION_STATE_CHANGED = true

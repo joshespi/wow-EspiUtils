@@ -78,6 +78,10 @@ describe("Banner", function()
         Banner.Push(alert)
         clock.Advance(0)
     end
+    local function Click(button)
+        frame:Fire("OnMouseUp", button)
+        clock.Advance(0)
+    end
     -- The title on screen, nil when the banner is hidden.
     local function Shown()
         if frame:IsShown() then return title.text end
@@ -518,10 +522,6 @@ describe("Banner", function()
             clock.Advance(0)
             return unlocked
         end
-        local function Click(button)
-            frame:Fire("OnMouseUp", button)
-            clock.Advance(0)
-        end
 
         it("unlocks to the move hint and locks on a second toggle", function()
             assert.is_true(Move())
@@ -674,11 +674,6 @@ describe("Banner", function()
     end)
 
     describe("clicks", function()
-        local function Click(button)
-            frame:Fire("OnMouseUp", button)
-            clock.Advance(0)
-        end
-
         it("dismisses a timed alert on left-click without running onRightClick", function()
             local snoozes = 0
             Push({ key = "a", duration = 8, onRightClick = function() snoozes = snoozes + 1 end })

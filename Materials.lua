@@ -322,8 +322,7 @@ function EspiUtils.InitializeMaterials(store)
     craftList = db.list
     if not supported then return end
     -- No message when the frame is missing: the chat commands work without the panel.
-    EspiUtils.WhenFrame(GetSchematicForm, "Blizzard_Professions", AttachPanel,
-        { combat = true, missing = function() end })
+    EspiUtils.WhenFrame(GetSchematicForm, "Blizzard_Professions", AttachPanel, { combat = true })
     if db.enabled then Register() end
 end
 

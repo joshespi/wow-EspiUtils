@@ -185,23 +185,6 @@ local function BuildTimed(panel)
     AddDefaults(panel, EspiUtils.Timed.Reset)
 end
 
-local function BuildKeep(panel)
-    AddNote(panel, "Reopens bags when the game closes them. Bags you close yourself stay closed.")
-    local keep = EspiUtils.Keep
-    AddSettingCheck(panel, "Keep bags open", "Turning it on keeps whatever bags are open right now.",
-        keep, "enabled", keep.SetEnabled)
-    if keep.HasReagentBag then
-        AddSettingCheck(panel, "Include reagent bag", "Off leaves the reagent bag alone: it is not reopened and not saved as kept.",
-            keep, "reagent", keep.SetReagent)
-    end
-    AddNote(panel, "Actions the game blocked are recorded. Include the list in bug reports.")
-    AddButtons(panel, {
-        { label = "Show blocked actions", width = 160, tip = "Prints the recorded list in chat.", onClick = keep.PrintBlocked },
-        { label = "Clear list", width = 100, onClick = keep.ClearBlocked },
-    })
-    AddDefaults(panel, keep.ResetDefaults)
-end
-
 local function BuildQuests(panel)
     AddNote(panel, "Sorts the quest tracker by quest level, lowest at the top unless you tick \"Highest level at the top\". Off leaves the tracker in the game's order.")
     local qs = EspiUtils.QuestSort
@@ -300,7 +283,6 @@ function EspiUtils.InitializeOptions()
     NewModulePage("rebuff", "Class Rebuff", BuildRebuff)
     NewModulePage("timed", "Timed Reminders", BuildTimed)
     NewModulePage("bags", "Bag Rules", EspiUtils.BuildBagsPage)
-    NewModulePage("keep", "Keep Bags Open", BuildKeep)
     NewModulePage("quests", "Quest Tracker", BuildQuests)
     NewModulePage("materials", "Raw Materials", BuildMaterials)
     NewModulePage("mouseover", "Mouseover Macros", EspiUtils.BuildMouseoverPage)

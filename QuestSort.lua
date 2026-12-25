@@ -457,10 +457,7 @@ end)
 -- Applies the settings: listens for quest events only while sorting is on, and
 -- clears the pause so the next sort tries again.
 local function Resume()
-    for _, event in ipairs(EVENTS) do
-        -- pcall: not every client has every event
-        pcall(db.enabled and events.RegisterEvent or events.UnregisterEvent, events, event)
-    end
+    if db.enabled then EspiUtils.RegisterEvents(events, EVENTS) else events:UnregisterAllEvents() end
     ClearPause()
     Schedule()
 end
@@ -545,8 +542,12 @@ EspiUtils.QuestSort.Usage = USAGE
 -- action is already lowercased by the /espiutils dispatcher.
 function EspiUtils.HandleQuestSortCommand(action, value)
     value = value:lower()
-    if EspiUtils.HandleToggleCommand(action, function() return db.enabled end, SetEnabled, Status) then
-        return
+    if action == "" then
+        SetEnabled(not db.enabled)
+    elseif action == "on" or action == "off" then
+        SetEnabled(action == "on")
+    elseif action == "status" then
+        Status()
     elseif action == "order" and value == "" then
         SetOrder(db.order == "desc" and "asc" or "desc")
     elseif action == "order" and ORDER_WORDS[value] then

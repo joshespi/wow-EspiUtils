@@ -4,21 +4,6 @@ local _, EspiUtils = ...
 -- frame, secret values and bags. Loaded right after Util.lua: the other files use these at
 -- load time.
 
--- The on / off / status words of a module's slash command; no word toggles. set and status
--- say what happened. Returns false when action is none of these.
-function EspiUtils.HandleToggleCommand(action, get, set, status)
-    if action == "" then
-        set(not get())
-    elseif action == "on" or action == "off" then
-        set(action == "on")
-    elseif action == "status" then
-        status()
-    else
-        return false
-    end
-    return true
-end
-
 -- note: optional text before the full stop (", for classes with tracked buffs").
 function EspiUtils.PrintPreviewBlocked(note)
     EspiUtils.Print("Preview available while alive and out of combat" .. (note or "") .. ".")
@@ -134,8 +119,7 @@ end
 
 -- Runs fn(frame) once getFrame() returns a Blizzard frame: now if it already does, otherwise
 -- after ownerAddon loads (nil: already loaded). opts.combat: also wait for the end of combat.
--- If the owner has loaded and there is still no frame, reports once: opts.missing is a message
--- for EspiUtils.Print or a function.
+-- If the owner has loaded and there is still no frame, runs opts.missing() once (nil: stays silent).
 function EspiUtils.WhenFrame(getFrame, ownerAddon, fn, opts)
     opts = opts or {}
     local function try()
@@ -146,10 +130,8 @@ function EspiUtils.WhenFrame(getFrame, ownerAddon, fn, opts)
         local frame = getFrame()
         if frame then
             fn(frame)
-        elseif type(opts.missing) == "function" then
+        elseif opts.missing then
             opts.missing()
-        else
-            EspiUtils.Print(opts.missing or "couldn't find a Blizzard frame to attach to.")
         end
     end
     if getFrame() then try() else OnAddOnLoaded(ownerAddon, try) end

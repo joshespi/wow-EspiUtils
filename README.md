@@ -2,7 +2,7 @@
 
 Small quality-of-life tools for World of Warcraft (retail 12.x and WoW Forever). Open the settings with `/espiutils options` (Esc > Options > AddOns > Espi Utils), the minimap button, or use the commands below. `/espiutils` with no arguments lists them.
 
-This addon replaces the standalone EspiBagRules, KeepBagsOpen and MouseoverMacros addons. A module stays off while its old addon is enabled. To bring your old settings over, log in once with both the old addons and Espi Utils enabled, then disable the old addons and `/reload`: the settings are copied on that load. (WoW only loads an addon's saved settings while that addon is enabled, so disabling the old ones first leaves nothing to copy.) Bag Rules and Keep Bags Open settings are only copied if you haven't changed that module's settings in Espi Utils yet.
+This addon replaces the standalone EspiBagRules and MouseoverMacros addons. A module stays off while its old addon is enabled. To bring your old settings over, log in once with both the old addons and Espi Utils enabled, then disable the old addons and `/reload`: the settings are copied on that load. (WoW only loads an addon's saved settings while that addon is enabled, so disabling the old ones first leaves nothing to copy.) Bag Rules settings are only copied if you haven't changed that module's settings in Espi Utils yet.
 
 ## Features
 
@@ -48,15 +48,9 @@ Partial stacks are merged, the reagent and profession bags sort within themselve
 
 `/espiutils bags [sort | stop | preview | on | off | quest | hearth | camping | tools | sets | toys | heirloom | conjured | bound | junk | log | debug | probe]`
 
-Each group can be switched off with its checkbox on the Bag Rules page or with its command (`camping`, `tools`, `sets`, `toys`, `heirloom`, `conjured`, `bound`, `junk`).
+Each group can be switched off with its checkbox on the Bag Rules page or with its command (`hearth`, `camping`, `tools`, `sets`, `toys`, `heirloom`, `conjured`, `bound`, `junk`, `quest`).
 
 `/bagrules` and `/brules` still work. The log keeps the last 200 lines in the saved variables, written on `/reload` or logout.
-
-### Keep Bags Open
-
-Bags only close when you close them. When the game closes your bags (vendor, mail, Escape closing another window), they are reopened. Bags you close yourself stay closed, and in combat they come back when combat ends.
-
-`/espiutils keep [on | off | status | blocked | blocked clear]` (no argument toggles). `/kbo` and `/keepbags` still work. `blocked` lists actions the game blocked; include it in bug reports. The reagent bag can be left out with "Include reagent bag" on the Keep Bags Open page.
 
 ### Quest Tracker
 

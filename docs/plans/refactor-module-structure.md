@@ -17,7 +17,7 @@ docker run --rm -v "$PWD:/data:ro" -w /data ghcr.io/lunarmodules/luacheck:v1.2.0
 docker run --rm -v "$PWD:/data:ro" -w /data ghcr.io/lunarmodules/busted:v2.2.0 spec
 ```
 
-At the time of writing: 0 lint warnings, 880 passing tests.
+As of 2026-12-25: 0 lint warnings, 856 passing tests.
 
 ## 7. Cheaper Raw Materials refreshes
 
@@ -41,19 +41,6 @@ At the time of writing: 0 lint warnings, 880 passing tests.
 - **Risks / open questions**: Bag Rules stays exempt, since `/espiutils bags probe` has to run there. A class with no tracked buffs is not "unsupported". The "Client support" part of `docs/spec.md` describes today's messages and has to change.
 - **Suggested scope**: in: the state, the messages, the docs. Also guard the calls that can still raise an error on a client without them: `C_Spell.GetSpellInfo` and `C_Spell.GetSpellName` in `MouseoverMacros.lua`.
 
-## 9. Move blocked-action recording out of Keep Bags Open (approved)
-
-- **Why**: `KeepBagsOpen.lua` records every action the game blocks for this addon, whichever module caused it, prints it under "Keep bags open:", and stops when that module is off.
-- **Where**: `OnBlocked`, `PrintBlocked`, `IsKnownReopenBlock`, `HidePopup` and the event handler in `KeepBagsOpen.lua`; the blocked-action controls on the Keep Bags Open settings page.
-- **Proposed approach**: new `BlockedActions.lua` with `Init(store)`, `Print()`, `Clear()` and `SetKnownCase(fn)`. Keep Bags Open supplies the RunBinding case and the "last reopened bags" details. `/espiutils keep blocked` keeps working.
-- **Door**: one-way, because it stores data in a new place.
-  - **Hits**: each character's list of at most 10 blocked actions, used only for bug reports.
-  - **Worst case**: the list looks empty after the update. Nothing else reads it.
-  - **Way back**: full, if `EspiUtilsDB.keep.blocked` is copied and left in place; an older version still reads it.
-  - **Make it two-way**: write to a new `EspiUtilsDB.blocked`, append a character migration that copies `keep.blocked`, and do not delete the old key.
-- **Risks / open questions**: legacy KeepBagsOpen data is copied after the migrations run, so its `blocked` list arrives later. Decided 2026-12-24: ignore it. The user also approved the two-way route above (copy the list, keep the old key). Chat lines change their label.
-- **Suggested scope**: in: the move, the migration, the docs. Out: a new command word.
-
 ## 10. Suspected bugs that need a check in game first
 
 Each depends on client behavior that could not be confirmed from the code. Check first, then fix or drop.
@@ -62,7 +49,7 @@ Each depends on client behavior that could not be confirmed from the code. Check
 - **Where, check and proposed approach**:
   - `MouseoverMacros.lua`, `sync`: with the game's macro window open and unsaved text in it, a sync that creates or deletes a macro shifts the macro numbers. Check whether the window then saves over a different macro. If so, wait until `MacroFrame` hides.
   - `BagRules.lua`, `FinishDeposit`: with "Deposit reagents" on and many reagent stacks, the sort starts at the first bag update, perhaps before every deposit has landed. Look for "locked items not moved" or gaps. If so, wait until none of the deposited slots is locked, keeping the 2 second limit.
-  - `Options.lua`, `BuildMouseover`: the page says to shift-click spells in the spellbook, but nothing puts the link in that box. If nothing appears, insert the spell name with a post-hook while the box has focus, or drop the sentence.
+  - `OptionsMouseover.lua`, `BuildMouseoverPage`: the page says to shift-click spells in the spellbook, but nothing puts the link in that box. If nothing appears, insert the spell name with a post-hook while the box has focus, or drop the sentence.
   - `Core.lua`, `BagTooltipMatches`: a tooltip that has its name but not yet its "Use:" text still counts as loaded, and the answer is kept for the session. After a fresh login with only Well Fed food in the bags, check that the reminder appears. If not, wait for `C_Item.IsItemDataCachedByID` and `C_Spell.IsSpellDataCached`.
 - **Door**: two-way.
 - **Suggested scope**: one fix and one spec per confirmed item.

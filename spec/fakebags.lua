@@ -16,8 +16,6 @@
 -- bags.buttons, laid out as Blizzard's ContainerFrame.lua does it; a spec may move them
 -- (top, left) or drop some to stand in for another layout.
 
-local helpers = require("helpers")
-
 local M = {}
 
 local Bags = {}
@@ -37,7 +35,7 @@ M.GLOBALS = { "BagItemAutoSortButton", "C_AddOns", "C_Container", "C_EquipmentSe
     "GetContainerNumSlots", "GetCursorInfo", "GetItemFamily", "GetTime", "ITEM_CONJURED", "InCombatLockdown", "IsShiftKeyDown",
     "ItemLocation", "NUM_BAG_FRAMES", "NUM_TOTAL_BAG_FRAMES", "OpenAllBags",
     "PlaySound", "SOUNDKIT", "UnitClass",
-    "UnitClassBase", "bit", "date", "debugprofilestop", "geterrorhandler", "issecretvalue", "strtrim" }
+    "UnitClassBase", "bit", "date", "debugprofilestop", "geterrorhandler", "issecretvalue" }
 
 -- Lua 5.4 has no bit library.
 local function Band(a, b)
@@ -493,7 +491,6 @@ function Bags:Install()
     _G.GetBuildInfo = function() return "", "", "", M.BUILD end
     _G.debugprofilestop = function() return self.time * 1000 end
     _G.date = function() return "" end
-    _G.strtrim = helpers.Strtrim
     _G.geterrorhandler = function() return function(err) self.errors[#self.errors + 1] = tostring(err) end end
     _G.InCombatLockdown = function() return self.combat end
     _G.IsShiftKeyDown = function() return self.shift end

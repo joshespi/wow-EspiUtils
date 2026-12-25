@@ -1,14 +1,14 @@
 ﻿## Interface: 120105, 120100, 120007, 16001
 ## Title: Espi Utils
-## Notes: Well Fed, class rebuff, posture and hydration reminders, custom bag sorting, keep bags open, quest tracker sorting, a profession raw materials breakdown, mouseover macros, and a "boosh" level-up notification. /espiutils options
+## Notes: Well Fed, class rebuff, posture and hydration reminders, custom bag sorting, quest tracker sorting, a profession raw materials breakdown, mouseover macros, and a "boosh" level-up notification. /espiutils options
 ## Author: Espi
 ## X-Website: https://discord.gg/6QXzmaSjW
-## Version: 1.20.0
+## Version: 1.21.0
 ## Category: Utility
 ## IconTexture: Interface\Icons\INV_Misc_Bag_08
 ## X-Curse-Project-ID: 1819610
 ## SavedVariables: EspiUtilsAccountDB, EspiBagRulesDB, MouseoverMacrosDB
-## SavedVariablesPerCharacter: EspiUtilsDB, KeepBagsOpenDB
+## SavedVariablesPerCharacter: EspiUtilsDB
 ## AddonCompartmentFunc: EspiUtils_OnCompartmentClick
 ## AddonCompartmentFuncOnEnter: EspiUtils_OnCompartmentEnter
 ## AddonCompartmentFuncOnLeave: EspiUtils_OnCompartmentLeave
@@ -25,7 +25,6 @@ BagPlan.lua
 BagRulesCore.lua
 BagSort.lua
 BagRules.lua
-KeepBagsOpen.lua
 QuestSort.lua
 MaterialsCore.lua
 MaterialsPanel.lua

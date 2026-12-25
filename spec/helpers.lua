@@ -60,15 +60,8 @@ function M.Wipe(t)
     return t
 end
 
--- Stand-ins for the globals strtrim and tContains.
+-- Stand-in for the global strtrim.
 function M.Strtrim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
-
-function M.Contains(list, value)
-    for _, v in ipairs(list) do
-        if v == value then return true end
-    end
-    return false
-end
 
 -- Fake WoW UI ------------------------------------------------------------------------------
 -- Widgets are plain tables that record what the addon set on them. Only the methods the

@@ -6,7 +6,7 @@ local helpers = require("helpers")
 local GLOBALS = {
     "CreateFrame", "InCombatLockdown", "geterrorhandler", "C_AddOns", "IsAddOnLoaded",
     "GetAddOnInfo", "EventUtil", "C_TooltipInfo", "issecretvalue", "C_Container",
-    "C_UnitAuras",
+    "C_UnitAuras", "GameTooltip",
     "ContainerFrame_GetContainerNumSlots", "GetContainerNumSlots",
 }
 
@@ -53,6 +53,52 @@ describe("Core", function()
         assert.is_true(frame.registered.FIRST_EVENT)
         assert.is_nil(frame.registered.GONE_EVENT)
         assert.is_true(frame.registered.LAST_EVENT)
+    end)
+
+    describe("tooltips", function()
+        local tip, widget
+
+        before_each(function()
+            tip = { lines = {}, shown = false }
+            _G.GameTooltip = {
+                SetOwner = function(_, owner, anchor) tip.owner, tip.anchor = owner, anchor end,
+                SetText = function(_, text) tip.title = text end,
+                AddLine = function(_, ...) tip.lines[#tip.lines + 1] = { ... } end,
+                Show = function() tip.shown = true end,
+                Hide = function() tip.shown = false end,
+            }
+            widget = _G.CreateFrame("Frame")
+        end)
+
+        it("shows the title on hover and hides on leave", function()
+            addon.SetTooltip(widget, "Title")
+            widget.scripts.OnEnter(widget)
+            assert.is_true(tip.shown)
+            assert.equals("Title", tip.title)
+            assert.equals(widget, tip.owner)
+            assert.equals("ANCHOR_RIGHT", tip.anchor)
+            widget.scripts.OnLeave(widget)
+            assert.is_false(tip.shown)
+        end)
+
+        it("asks a function for the title and lines on each hover", function()
+            local title = "First"
+            addon.SetTooltip(widget, function() return title, "white", { "grey", 0.7, 0.6, 0.5 } end, "ANCHOR_LEFT")
+            widget.scripts.OnEnter(widget)
+            assert.equals("First", tip.title)
+            assert.equals("ANCHOR_LEFT", tip.anchor)
+            assert.same({ { "white", 1, 1, 1, true }, { "grey", 0.7, 0.6, 0.5, true } }, tip.lines)
+            title = "Second"
+            widget.scripts.OnEnter(widget)
+            assert.equals("Second", tip.title)
+        end)
+
+        it("shows nothing when the function returns no title", function()
+            addon.SetTooltip(widget, function() end)
+            widget.scripts.OnEnter(widget)
+            assert.is_false(tip.shown)
+            assert.is_nil(tip.owner)
+        end)
     end)
 
     describe("AfterCombat", function()
@@ -141,33 +187,42 @@ describe("Core", function()
         end)
 
         it("reports a missing frame once", function()
-            addon.WhenFrame(Get, "Blizzard_UI", Use, { missing = "no frame" })
-            assert.same({}, addon.messages)
+            local reports = 0
+            addon.WhenFrame(Get, "Blizzard_UI", Use, { missing = function() reports = reports + 1 end })
+            assert.equals(0, reports)
             Load("Blizzard_UI")
             Load("Blizzard_UI")
-            assert.same({ "no frame" }, addon.messages)
+            assert.equals(1, reports)
             assert.equals(0, #got)
         end)
 
-        it("runs a missing function instead of printing", function()
+        it("reports a missing frame with EventUtil too", function()
             UseEventUtil()
             local reports = 0
             addon.WhenFrame(Get, "Blizzard_UI", Use, { missing = function() reports = reports + 1 end })
             w.waiting.Blizzard_UI()
             assert.equals(1, reports)
-            assert.same({}, addon.messages)
         end)
 
         it("reports at once when the owner is already loaded", function()
             w.loaded.Blizzard_UI = true
+            local reports = 0
+            addon.WhenFrame(Get, "Blizzard_UI", Use, { missing = function() reports = reports + 1 end })
+            assert.equals(1, reports)
+        end)
+
+        it("stays silent about a missing frame without opts.missing", function()
+            w.loaded.Blizzard_UI = true
             addon.WhenFrame(Get, "Blizzard_UI", Use)
-            assert.same({ "couldn't find a Blizzard frame to attach to." }, addon.messages)
+            assert.equals(0, #got)
+            assert.same({}, addon.messages)
         end)
 
         it("does not wait for an addon this client doesn't have, or for none", function()
-            addon.WhenFrame(Get, "Blizzard_Gone", Use, { missing = "gone" })
-            addon.WhenFrame(Get, nil, Use, { missing = "none" })
-            assert.same({ "gone", "none" }, addon.messages)
+            local reports = {}
+            addon.WhenFrame(Get, "Blizzard_Gone", Use, { missing = function() reports[#reports + 1] = "gone" end })
+            addon.WhenFrame(Get, nil, Use, { missing = function() reports[#reports + 1] = "none" end })
+            assert.same({ "gone", "none" }, reports)
         end)
 
         it("with opts.combat waits for combat to end", function()
@@ -276,44 +331,6 @@ describe("Core", function()
             assert.equals(3, reads)
             _G.C_TooltipInfo = nil
             assert.equals("no API", test(1, 2, 12))
-        end)
-    end)
-
-    describe("HandleToggleCommand", function()
-        local on, sets, statuses
-
-        before_each(function() on, sets, statuses = false, {}, 0 end)
-
-        local function Handle(action)
-            return addon.HandleToggleCommand(action,
-                function() return on end,
-                function(value) on, sets[#sets + 1] = value, value end,
-                function() statuses = statuses + 1 end)
-        end
-
-        it("toggles with no word", function()
-            assert.is_true(Handle(""))
-            assert.is_true(Handle(""))
-            assert.same({ true, false }, sets)
-        end)
-
-        it("sets on and off", function()
-            assert.is_true(Handle("on"))
-            assert.is_true(Handle("on"))
-            assert.is_true(Handle("off"))
-            assert.same({ true, true, false }, sets)
-        end)
-
-        it("reports status without setting", function()
-            assert.is_true(Handle("status"))
-            assert.equals(1, statuses)
-            assert.same({}, sets)
-        end)
-
-        it("returns false for any other word", function()
-            assert.is_false(Handle("blocked"))
-            assert.equals(0, statuses)
-            assert.same({}, sets)
         end)
     end)
 
