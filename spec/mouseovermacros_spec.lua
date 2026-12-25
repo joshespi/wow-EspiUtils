@@ -15,21 +15,83 @@ local function StubSpellbook(book)
     }
 end
 
--- The macro API is stubbed empty: only what add and remove do to the list is checked.
+local CHARACTER_BASE = 120
+
+-- The globals StubMacroAPI installs.
+local MACRO_GLOBALS = { "GetNumMacros", "GetMacroIndexByName", "GetMacroInfo", "GetMacroBody", "CreateMacro",
+    "EditMacro", "DeleteMacro" }
+
+-- A model of the game's macro API over two lists. lists() returns them, account then character,
+-- so a spec can replace one. Account
+-- macros take indexes 1 to 120, character macros start at 121, and deleting one shifts the later
+-- ones in its range down.
+local function StubMacroAPI(lists)
+    local function Locate(index)
+        local account, character = lists()
+        if index > CHARACTER_BASE then return character, index - CHARACTER_BASE end
+        return account, index
+    end
+
+    _G.GetNumMacros = function()
+        local account, character = lists()
+        return #account, #character
+    end
+    _G.GetMacroIndexByName = function(name)
+        local account, character = lists()
+        for i, m in ipairs(account) do
+            if m.name == name then return i end
+        end
+        for i, m in ipairs(character) do
+            if m.name == name then return CHARACTER_BASE + i end
+        end
+        return 0
+    end
+    _G.GetMacroInfo = function(index)
+        local list, i = Locate(index)
+        local m = list[i]
+        if m then return m.name, m.icon, m.body end
+    end
+    _G.GetMacroBody = function(index)
+        local list, i = Locate(index)
+        return list[i] and list[i].body
+    end
+    _G.CreateMacro = function(name, icon, body, perCharacter)
+        local account, character = lists()
+        local list = perCharacter and character or account
+        assert(#list < (perCharacter and 18 or CHARACTER_BASE), "macro slots full")
+        list[#list + 1] = { name = name, icon = icon, body = body }
+    end
+    _G.EditMacro = function(index, name, icon, body)
+        local list, i = Locate(index)
+        local m = assert(list[i], "no macro at index")
+        m.name, m.icon, m.body = name or m.name, icon or m.icon, body or m.body
+    end
+    _G.DeleteMacro = function(index)
+        local list, i = Locate(index)
+        assert(list[i], "no macro at index")
+        table.remove(list, i)
+    end
+end
+
+local function SaveGlobals(names)
+    for _, name in ipairs(MACRO_GLOBALS) do names[#names + 1] = name end
+    return helpers.SaveGlobals(names)
+end
+
+-- The macro lists start empty: only what add and remove do to the spell list is checked.
 describe("MouseoverMacros list", function()
     local restore, addon, mo
 
     before_each(function()
-        restore = helpers.SaveGlobals({ "CreateFrame", "strtrim", "C_Spell", "C_SpellBook", "Enum",
-            "InCombatLockdown", "GetNumMacros", "GetMacroIndexByName", "CreateMacro", "GetMacroInfo" })
+        restore = SaveGlobals({ "CreateFrame", "strtrim", "C_Spell", "C_SpellBook", "Enum",
+            "InCombatLockdown" })
         _G.CreateFrame = helpers.FakeUI().CreateFrame
         _G.strtrim = helpers.Strtrim
         _G.C_Spell = { GetSpellInfo = function() return {} end }
         StubSpellbook({ SEF, "Renew", "Smite" })
         _G.InCombatLockdown = function() return false end
-        _G.GetNumMacros = function() return 0, 0 end
-        _G.GetMacroIndexByName = function() return 0 end
-        _G.CreateMacro = function() end
+        local account, character = {}, {}
+        StubMacroAPI(function() return account, character end)
         addon = helpers.FakeAddon({ PlayerClass = "MONK" })
         assert(loadfile("MouseoverMacros.lua"))("EspiUtils", addon)
         addon.InitMouseover({})
@@ -54,6 +116,44 @@ describe("MouseoverMacros list", function()
         assert.equal("harm", mo.GetList()[1].kind)
     end)
 
+    describe("spell links", function()
+        local function Link(id, name)
+            return ("|cff71d5ff|Hspell:%d:0|h[%s]|h|r"):format(id, name)
+        end
+        before_each(function()
+            local spellNames = { [1] = SEF, [2] = "Renew" }
+            _G.C_Spell.GetSpellName = function(id) return spellNames[id] end
+        end)
+
+        it("adds a linked spell whose name has commas once", function()
+            mo.Add("add", Link(1, SEF))
+            assert.same({ SEF }, Names())
+        end)
+
+        it("adds several links and typed names in order", function()
+            mo.Add("add", Link(2, "Renew") .. ", " .. Link(1, SEF) .. ", Smite")
+            assert.same({ "Renew", SEF, "Smite" }, Names())
+        end)
+
+        it("uses the link's text when the client can't name the spell", function()
+            mo.Add("add", "|cnIQ4:|Hspell:99|h[Smite]|h|r")
+            assert.same({ "Smite" }, Names())
+        end)
+
+        it("removes a linked spell", function()
+            mo.Add("add", SEF)
+            mo.Remove(Link(1, SEF))
+            assert.same({}, Names())
+        end)
+    end)
+
+    it("switches the kind of a listed spell the spellbook lacks, without correcting it", function()
+        StubSpellbook({ "Healing Touch" })
+        mo.GetList()[1] = { name = "Heal", kind = "help" }
+        mo.Add("harm", "heal")
+        assert.same({ { name = "Heal", kind = "harm" } }, mo.GetList())
+    end)
+
     it("removes a spell whose own name has commas", function()
         mo.Add("add", SEF)
         mo.Add("add", "Renew")
@@ -62,25 +162,16 @@ describe("MouseoverMacros list", function()
     end)
 end)
 
--- The macro API is a model of the game's two lists: account macros take indexes 1 to 120,
--- character macros start at 121, and deleting one shifts the later ones in its range down.
 describe("MouseoverMacros sync", function()
-    local CHARACTER_BASE = 120
     local restore, addon, mo, account, character, events, inCombat
 
     local function Body(spell, cond)
         return ("#showtooltip %s\n/cast [@mouseover,%s,nodead][] %s"):format(spell, cond or "help", spell)
     end
 
-    local function Locate(index)
-        if index > CHARACTER_BASE then return character, index - CHARACTER_BASE end
-        return account, index
-    end
-
     before_each(function()
-        restore = helpers.SaveGlobals({ "CreateFrame", "strtrim", "C_Spell", "C_SpellBook", "Enum",
-            "Constants", "InCombatLockdown", "geterrorhandler", "GetNumMacros", "GetMacroIndexByName",
-            "GetMacroInfo", "GetMacroBody", "CreateMacro", "EditMacro", "DeleteMacro" })
+        restore = SaveGlobals({ "CreateFrame", "strtrim", "C_Spell", "C_SpellBook", "Enum",
+            "Constants", "InCombatLockdown", "geterrorhandler" })
         account, character, events, inCombat = {}, {}, helpers.FakeEvents(), false
         _G.CreateFrame = events.CreateFrame
         _G.strtrim = helpers.Strtrim
@@ -96,40 +187,7 @@ describe("MouseoverMacros sync", function()
         StubSpellbook(book)
         _G.InCombatLockdown = function() return inCombat end
         _G.geterrorhandler = function() return error end
-        _G.GetNumMacros = function() return #account, #character end
-        _G.GetMacroIndexByName = function(name)
-            for i, m in ipairs(account) do
-                if m.name == name then return i end
-            end
-            for i, m in ipairs(character) do
-                if m.name == name then return CHARACTER_BASE + i end
-            end
-            return 0
-        end
-        _G.GetMacroInfo = function(index)
-            local list, i = Locate(index)
-            local m = list[i]
-            if m then return m.name, m.icon, m.body end
-        end
-        _G.GetMacroBody = function(index)
-            local list, i = Locate(index)
-            return list[i] and list[i].body
-        end
-        _G.CreateMacro = function(name, icon, body, perCharacter)
-            local list = perCharacter and character or account
-            assert(#list < (perCharacter and 18 or CHARACTER_BASE), "macro slots full")
-            list[#list + 1] = { name = name, icon = icon, body = body }
-        end
-        _G.EditMacro = function(index, name, icon, body)
-            local list, i = Locate(index)
-            local m = assert(list[i], "no macro at index")
-            m.name, m.icon, m.body = name or m.name, icon or m.icon, body or m.body
-        end
-        _G.DeleteMacro = function(index)
-            local list, i = Locate(index)
-            assert(list[i], "no macro at index")
-            table.remove(list, i)
-        end
+        StubMacroAPI(function() return account, character end)
         addon = helpers.FakeAddon({ PlayerClass = "PRIEST" })
         assert(loadfile("MouseoverMacros.lua"))("EspiUtils", addon)
     end)
@@ -188,6 +246,15 @@ describe("MouseoverMacros sync", function()
             assert.same({ "macros synced: 0 created, 1 updated, 0 removed" }, addon.messages)
         end)
 
+        it("leaves a hand-made character macro with the name alone and says so", function()
+            Start("Renew")
+            Macro(character, "MO Renew", "/cast Renew\n/dance")
+            mo.Sync()
+            assert.equal("/cast Renew\n/dance", character[1].body)
+            assert.equal(1, #character)
+            assert.is_true(Said("your own macro is named MO Renew, skipped: Renew"))
+        end)
+
         it("skips a name an account macro holds", function()
             Start("Renew", "Smite")
             Macro(account, "MO Renew", "/dance")
@@ -199,7 +266,7 @@ describe("MouseoverMacros sync", function()
 
         it("skips new spells when character slots are full, but still updates", function()
             Start("Renew", "Smite")
-            Macro(character, "MO Smite", "old")
+            Macro(character, "MO Smite", Body("Smite", "harm"))
             for i = 2, 18 do Macro(character, "Mine " .. i, "/dance") end
             mo.Sync()
             assert.equal(18, #character)
@@ -343,6 +410,78 @@ describe("MouseoverMacros sync", function()
             mo.Add("add", "Abcdefghijklm two")
             assert.equal(1, #mo.GetList())
             assert.is_true(Said("Abcdefghijklm two: macro name same as Abcdefghijklm one after truncation, skipped"))
+        end)
+    end)
+
+    describe("events", function()
+        it("syncs the macros at login", function()
+            Start("Renew")
+            assert.same({}, character)
+            events.Fire("PLAYER_LOGIN")
+            assert.same({ "MO Renew" }, Names(character))
+            assert.same({ "macros synced: 1 created, 0 updated, 0 removed" }, addon.messages)
+        end)
+
+        it("says nothing at login when the macros are up to date", function()
+            Start("Renew")
+            Macro(character, "MO Renew", Body("Renew"))
+            events.Fire("PLAYER_LOGIN")
+            assert.same({}, addon.messages)
+        end)
+
+        for _, event in ipairs({ "SPELLS_CHANGED", "PLAYER_SPECIALIZATION_CHANGED" }) do
+            it("scans the spellbook again after " .. event, function()
+                Start()
+                StubSpellbook({ "Renew" })
+                assert.equal("Renew", mo.GetSpellbook()[1].name)
+                StubSpellbook({ "Smite" })
+                assert.equal("Renew", mo.GetSpellbook()[1].name) -- cached
+                events.Fire(event)
+                assert.equal("Smite", mo.GetSpellbook()[1].name)
+            end)
+        end
+    end)
+
+    describe("spellbook", function()
+        local function Item(name, extra)
+            local item = { itemType = 1, name = name, iconID = #name }
+            for k, v in pairs(extra or {}) do item[k] = v end
+            return item
+        end
+
+        -- One entry of lines per skill line: its items, and offSpecID for another spec's.
+        local function StubLines(lines)
+            local items, info = {}, {}
+            for i, line in ipairs(lines) do
+                info[i] = { itemIndexOffset = #items, numSpellBookItems = #line, offSpecID = line.offSpecID }
+                for _, item in ipairs(line) do items[#items + 1] = item end
+            end
+            _G.C_SpellBook = {
+                GetNumSpellBookSkillLines = function() return #info end,
+                GetSpellBookSkillLineInfo = function(i) return info[i] end,
+                GetSpellBookItemInfo = function(slot) return items[slot] end,
+            }
+        end
+
+        it("lists this spec's castable spells once each, sorted", function()
+            StubLines({
+                { Item("Smite"), Item("Passive", { isPassive = true }), Item("Off", { isOffSpec = true }),
+                    Item("Flyout", { itemType = 4 }), Item("Renew") },
+                { Item("Shadow Word", {}), offSpecID = 258 },
+                { Item("Renew"), Item("Heal") },
+            })
+            Start()
+            assert.same({
+                { name = "Heal", lower = "heal", icon = 4 },
+                { name = "Renew", lower = "renew", icon = 5 },
+                { name = "Smite", lower = "smite", icon = 5 },
+            }, mo.GetSpellbook())
+        end)
+
+        it("is empty without the spellbook API", function()
+            _G.C_SpellBook = nil
+            Start()
+            assert.same({}, mo.GetSpellbook())
         end)
     end)
 

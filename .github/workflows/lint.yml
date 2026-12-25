@@ -6,6 +6,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   luacheck:
     runs-on: ubuntu-latest
@@ -20,3 +23,11 @@ jobs:
       - uses: lunarmodules/busted@v2.2.0
         with:
           args: spec
+
+  # luacheck and busted both accept syntax that WoW's Lua 5.1 rejects.
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y lua5.1
+      - run: luac5.1 -p *.lua

@@ -57,6 +57,9 @@ local function Setup(opts)
     for bag, list in pairs(opts.fill or {}) do bags:Fill(bag, list) end
     bags:Install()
     addon = helpers.FakeAddon()
+    assert(loadfile("BagPlan.lua"))("EspiUtils", addon)
+    assert(loadfile("BagRulesCore.lua"))("EspiUtils", addon)
+    assert(loadfile("BagSort.lua"))("EspiUtils", addon)
     assert(loadfile("BagRules.lua"))("EspiUtils", addon)
     addon.InitBagRules(opts.saved or {})
     db = addon.Bags.GetSettings()
@@ -144,6 +147,18 @@ describe("bag sort", function()
             assert.is_nil(_G.C_TooltipInfo.GetBagItem(0, 1))
             bags:Tick()
             assert.are.equal("Late", _G.C_TooltipInfo.GetBagItem(0, 1).lines[1].leftText)
+        end)
+
+        it("lays the combined buttons out from the bottom right, without the reagent bag", function()
+            Setup({ slots = { [0] = 8, [1] = 4, [R] = 3 }, combined = true })
+            assert.are.equal(12, #bags.buttons)
+            local last, first = bags:Button(1, 4), bags:Button(0, 1)
+            assert.is_true(last.left > bags:Button(1, 3).left)
+            assert.are.equal(last.top, bags:Button(0, 3).top) -- the tenth button ends the bottom row
+            assert.is_true(bags:Button(0, 2).top > last.top)
+            assert.is_true(first.top > last.top and first.left < bags:Button(0, 2).left)
+            assert.are.equal(last.left, bags:Button(0, 2).left)
+            assert.is_nil(bags:Button(R, 1))
         end)
     end)
 
@@ -467,6 +482,28 @@ describe("bag sort", function()
             end)
             assert.is_truthy(LastLog():find("^sort stopped: gave up after %d+ "), LastLog())
         end)
+
+        it("stops on an error inside a step and clears the cursor", function()
+            Setup({ slots = { [0] = 3 }, fill = { [0] = { BREAD, APPLE } } })
+            local pickup = _G.C_Container.PickupContainerItem
+            _G.C_Container.PickupContainerItem = function(bag, slot)
+                if bags.cursor then error("boom") end -- between the two pickups
+                pickup(bag, slot)
+            end
+            addon.HandleBagsCommand("sort")
+            bags:Tick()
+            assert.is_nil(bags.cursor)
+            assert.is_true(bags:Idle())
+            assert.is_truthy(LastLog():find("^sort stopped: Lua error: .*boom"), LastLog())
+            assert.are.same({ LastLog() }, addon.messages)
+            assert.are.equal(1, #bags.errors)
+            assert.is_truthy(bags.errors[1]:find("boom", 1, true))
+
+            -- the stopped sort doesn't block the next one
+            _G.C_Container.PickupContainerItem, bags.errors = pickup, {}
+            Sort()
+            assert.are.equal("330 331 -", bags:Show(0))
+        end)
     end)
 
     describe("locked items", function()
@@ -639,6 +676,180 @@ describe("bag sort", function()
         end)
     end)
 
+    describe("combined bags", function()
+        it("reads the client's layout across bags and rows", function()
+            Setup({ slots = { [0] = 8, [1] = 5 }, combined = true, fill = { [0] = Numbered(8, 1, -1), [1] = Numbered(13, 9, -1) } })
+            Sort()
+            assert.are.equal("sort: general 13 slots (screen)", db.log[1])
+            assert.are.equal(Text(Numbered(1, 8), 8), bags:Show(0))
+            assert.are.equal(Text(Numbered(9, 13), 5), bags:Show(1))
+        end)
+
+        it("follows the order of the buttons on screen", function()
+            Setup({ slots = { [0] = 3, [1] = 3 }, combined = true, fill = { [0] = Numbered(1, 3), [1] = Numbered(4, 4) } })
+            for _, button in ipairs(bags.buttons) do button.top, button.left = -button.top, -button.left end
+            Sort()
+            assert.are.equal("- - 1004", bags:Show(0))
+            assert.are.equal("1003 1002 1001", bags:Show(1))
+        end)
+
+        it("treats buttons whose tops differ by up to 2px as one row", function()
+            Setup({ slots = { [0] = 4 }, combined = true, fill = { [0] = Numbered(4, 1, -1) } })
+            for slot, top in ipairs({ 100, 100.5, 101, 102 }) do bags:Button(0, slot).top = top end
+            Sort()
+            assert.are.equal(Text(Numbered(1, 4), 4), bags:Show(0))
+        end)
+
+        it("reads a button more than 2px higher as its own row", function()
+            Setup({ slots = { [0] = 4 }, combined = true, fill = { [0] = Numbered(1, 4) } })
+            bags:Button(0, 3).top = bags:Button(0, 3).top + 3
+            Sort()
+            assert.are.equal("1002 1003 1001 1004", bags:Show(0))
+        end)
+
+        it("puts slots no button covers last, in slot order", function()
+            Setup({ slots = { [0] = 6 }, combined = true, fill = { [0] = Numbered(5, 1, -1) } })
+            bags:Button(0, 2).top = nil -- not placed on screen
+            for i, button in ipairs(bags.buttons) do
+                if button.slot == 1 then table.remove(bags.buttons, i) break end
+            end
+            Sort()
+            assert.are.equal("sort: general 6 slots (screen, 2 slots appended)", db.log[1])
+            assert.are.equal("1005 - 1001 1002 1003 1004", bags:Show(0))
+        end)
+
+        it("are opened by the sort command, which runs on the next frame", function()
+            Setup({ slots = { [0] = 4 }, combined = true, closed = true, fill = { [0] = Numbered(4, 1, -1) } })
+            addon.HandleBagsCommand("sort")
+            assert.are.equal(1, bags.opened)
+            assert.are.equal(0, #db.log)
+            bags:Tick()
+            assert.are.equal("sort: general 4 slots (screen)", db.log[1])
+            bags:Run()
+            assert.are.equal(Text(Numbered(1, 4), 4), bags:Show(0))
+        end)
+
+        it("drop a second sort or preview while waiting for them to open", function()
+            Setup({ slots = { [0] = 4 }, combined = true, closed = true, fill = { [0] = Numbered(4, 1, -1) } })
+            addon.HandleBagsCommand("sort")
+            addon.HandleBagsCommand("sort")
+            addon.HandleBagsCommand("preview")
+            assert.are.same({}, addon.messages)
+            bags:Run()
+            assert.are.equal(1, bags.opened)
+            assert.are.equal(1, #addon.messages)
+            assert.is_truthy(addon.messages[1]:find("^sorted: "), addon.messages[1])
+        end)
+    end)
+
+    describe("log", function()
+        it("is trimmed to the newest 200 lines once it passes 250", function()
+            Setup({ slots = { [0] = 1 } })
+            for i = 1, 249 do db.log[i] = "old " .. i end
+            bags.combat = true
+            addon.HandleBagsCommand("sort") -- logs one line
+            assert.are.equal(250, #db.log)
+            assert.are.equal("old 1", db.log[1])
+            addon.HandleBagsCommand("sort")
+            assert.are.equal(200, #db.log)
+            assert.are.equal("old 52", db.log[1])
+            assert.are.equal("old 249", db.log[198])
+            assert.are.equal("can't sort in combat", db.log[199])
+            assert.are.equal("can't sort in combat", db.log[200])
+        end)
+    end)
+
+    it("still starts on a client that raises an error for an unknown event", function()
+        local New = fakebags.New
+        finally(function() fakebags.New = New end)
+        fakebags.New = function(opts)
+            local fake = New(opts)
+            local NewFrame = fake.NewFrame
+            function fake:NewFrame(...)
+                local frame = NewFrame(self, ...)
+                local Register = frame.RegisterEvent
+                function frame.RegisterEvent(f, event)
+                    if event:find("^PLAYER_INTERACTION_MANAGER") then
+                        error("Attempt to register unknown event " .. event)
+                    end
+                    Register(f, event)
+                end
+                return frame
+            end
+            return fake
+        end
+        Setup({ slots = { [0] = 4 } }) -- ends with PLAYER_LOGIN, which makes the Clean Up button
+        assert.is_not_nil(bags.button)
+        assert.are.same({}, bags.errors)
+    end)
+
+    it("leaves a spare profession bag out of an equipped one of its kind", function()
+        -- A bag's family says what it holds.
+        Setup({
+            slots = { [0] = 2, [1] = 2 }, families = { [1] = HERBS },
+            defs = { [420] = { name = "Spare Herb Bag", classID = 1, family = HERBS, refused = true } },
+            fill = { [0] = { 420 } },
+        })
+        Sort()
+        assert.are.equal("420 -", bags:Show(0))
+        assert.are.equal(0, bags.drops)
+    end)
+
+    it("sorts without the equipment set and item family APIs", function()
+        Setup({ slots = { [0] = 3 }, fill = { [0] = { SET_HELM, APPLE } } })
+        _G.C_EquipmentSet = nil
+        _G.C_Container.GetContainerItemEquipmentSetInfo = nil
+        Sort()
+        assert.is_truthy(LastLog():find("sorted", 1, true))
+    end)
+
+    describe("probe", function()
+        it("lists each missing API, then how many, in chat and the log", function()
+            Setup({ slots = { [0] = 1 } })
+            addon.HandleBagsCommand("probe")
+            local want = { "MISSING ContainerFrameCombinedBags", "MISSING ContainerFrameSettingsManager",
+                "probe on interface 120000: 2 of 32 missing" }
+            assert.are.same(want, addon.messages)
+            assert.are.same(want, db.log)
+        end)
+
+        it("reports only the count when nothing is missing", function()
+            Setup({ slots = { [0] = 1 }, combined = true })
+            addon.HandleBagsCommand("probe")
+            assert.are.same({ "probe on interface 120000: 0 of 32 missing" }, addon.messages)
+        end)
+    end)
+
+    describe("closed combined bags", function()
+        local opened, saved
+        before_each(function()
+            saved = helpers.SaveGlobals({ "OpenAllBags" })
+            opened = 0
+            Setup({ slots = { [0] = 2 }, fill = { [0] = { BREAD, APPLE } } })
+            _G.ContainerFrameSettingsManager = { IsUsingCombinedBags = function() return true end }
+            _G.ContainerFrameCombinedBags = { IsShown = function() return opened > 0 end }
+            _G.OpenAllBags = function() opened = opened + 1 end
+        end)
+        after_each(function() saved() end)
+
+        it("aren't opened by sort or preview in combat", function()
+            _G.InCombatLockdown = function() return true end
+            addon.HandleBagsCommand("sort")
+            addon.HandleBagsCommand("preview")
+            assert.are.equal(0, opened)
+            assert.are.same({ "can't open your bags in combat", "can't open your bags in combat" }, addon.messages)
+        end)
+
+        it("can be opened again after opening them failed once", function()
+            local open = _G.OpenAllBags
+            _G.OpenAllBags = function() error("boom") end
+            assert.is_false(pcall(addon.HandleBagsCommand, "sort"))
+            _G.OpenAllBags = open
+            addon.HandleBagsCommand("sort")
+            assert.are.equal(1, opened)
+        end)
+    end)
+
     describe("bank deposit", function()
         local function AtBank(opts)
             opts.slots = { [0] = 5, [R] = 3 }
@@ -665,6 +876,25 @@ describe("bag sort", function()
             assert.are.equal(0, #db.log)
             bags:Run()
             assert.are.equal("330 331 390x2 - -", bags:Show(0))
+        end)
+
+        it("a second click while the deposits land doesn't start another sort", function()
+            AtBank({ noEvents = true })
+            bags:Click()
+            bags:Click()
+            for _ = 1, 39 do bags:Tick() end
+            assert.are.equal(0, #db.log)
+            bags:Run()
+            assert.are.equal("330 331 390x2 - -", bags:Show(0))
+        end)
+
+        it("stop cancels the sort waiting for the deposits", function()
+            AtBank({ noEvents = true })
+            bags:Click()
+            addon.HandleBagsCommand("stop")
+            for _ = 1, 60 do bags:Tick() end
+            assert.are.equal(0, #db.log)
+            assert.are.equal(0, bags.drops)
         end)
 
         it("leaves the reagents of an ignored bag", function()

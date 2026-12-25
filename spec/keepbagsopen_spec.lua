@@ -11,6 +11,11 @@ local GLOBALS = {
     "UIParent", "UISpecialFrames", "TestSpecialFrame", "date", "geterrorhandler",
     "hooksecurefunc", "strtrim", "tContains", "wipe",
 }
+-- The numbered frames of clients without ContainerFrameContainer.
+for i = 1, 13 do
+    GLOBALS[#GLOBALS + 1] = "ContainerFrame" .. i
+    GLOBALS[#GLOBALS + 1] = "ContainerFrame" .. i .. "CloseButton"
+end
 
 local BAGS = { 0, 1, 2 } -- the bags that have slots unless a test adds more
 local REAGENT = 5
@@ -148,7 +153,8 @@ describe("KeepBagsOpen", function()
         end
     end
 
-    local function Load(settings)
+    -- beforeInit(frame), optional, gets the addon's event frame before InitKeepBagsOpen runs.
+    local function Load(settings, beforeInit)
         addon = helpers.FakeAddon()
         local made = {}
         _G.CreateFrame = function()
@@ -158,6 +164,7 @@ describe("KeepBagsOpen", function()
         assert(loadfile("KeepBagsOpen.lua"))("EspiUtils", addon)
         events = made[1]
         db = settings or {}
+        if beforeInit then beforeInit(events) end
         addon.InitKeepBagsOpen(db)
     end
 
@@ -362,6 +369,27 @@ describe("KeepBagsOpen", function()
         end)
     end)
 
+    describe("setup", function()
+        it("installs no hooks when registering its events fails", function()
+            StubGame() -- fresh frames and functions, without the hooks from before_each
+            local toggle, hide = _G.ToggleBag, _G.HideUIPanel
+            local ran, err = pcall(Load, nil, function(frame)
+                function frame.RegisterEvent(_, event)
+                    if event == FORBIDDEN then error("unknown event") end
+                end
+            end)
+            assert.is_false(ran)
+            assert.truthy(tostring(err):find("unknown event", 1, true))
+            assert.are.equal(toggle, _G.ToggleBag)
+            assert.are.equal(hide, _G.HideUIPanel)
+            for _, f in ipairs(frames) do
+                assert.is_nil(f.scripts.OnHide)
+                assert.are.equal(1, #f.CloseButton.scripts.OnClick) -- only the game's own
+            end
+            assert.is_nil(_G.UIParent.scripts.OnShow)
+        end)
+    end)
+
     describe("blocked actions", function()
         local function Block(func, event, owner)
             Event(event or FORBIDDEN, owner or "EspiUtils", func)
@@ -476,9 +504,9 @@ describe("KeepBagsOpen", function()
         end)
 
         it("says so when there is nothing to keep", function()
-            addon.HandleKeepBagsCommand("off")
+            addon.HandleKeepBagsCommand("off", "")
             addon.messages = {}
-            addon.HandleKeepBagsCommand("on")
+            addon.HandleKeepBagsCommand("on", "")
             assert.are.same({ "on. No bags are open; open the ones you want kept." }, addon.messages)
         end)
     end)
@@ -499,6 +527,24 @@ describe("KeepBagsOpen", function()
             assert.are.same(BAGS, opened)
         end)
 
+        it("wants a reagent bag that is open when turned on", function()
+            addon.Keep.SetReagent(false)
+            OpenByPlayer()
+            assert.are.same(BAGS, db.want)
+            addon.Keep.SetReagent(true)
+            addon.Keep.SetReagent(true)
+            assert.are.same({ 0, 1, 2, REAGENT }, db.want)
+        end)
+
+        it("does not want a closed reagent bag when turned on", function()
+            addon.Keep.SetReagent(false)
+            OpenByPlayer()
+            _G.ToggleBag(REAGENT)
+            timer.Flush()
+            addon.Keep.SetReagent(true)
+            assert.are.same(BAGS, db.want)
+        end)
+
         it("also drops a reagent bag waiting for combat to end", function()
             OpenByPlayer()
             combat = true
@@ -508,6 +554,188 @@ describe("KeepBagsOpen", function()
             _G.ToggleBag(1)
             timer.Flush()
             assert.are.same({ 1, 0, 2 }, db.want)
+        end)
+    end)
+
+    describe("keyring", function()
+        local KEYRING = -2
+        local shown
+
+        before_each(function()
+            shown = true
+            slots[KEYRING] = 12
+            _G.KEYRING_CONTAINER = KEYRING
+            _G.C_ActionBar = { ShouldShowKeyring = function() return shown end }
+        end)
+
+        it("is kept open with the bags", function()
+            OpenByPlayer()
+            _G.ToggleBag(KEYRING)
+            timer.Flush()
+            assert.are.same({ 0, 1, 2, KEYRING }, db.want)
+            opened = {}
+            _G.CloseAllBags()
+            timer.Flush()
+            assert.are.same({ 0, 1, 2, KEYRING }, opened)
+        end)
+
+        it("is left alone while the client does not show it", function()
+            shown = false
+            OpenByPlayer()
+            _G.ToggleBag(KEYRING)
+            timer.Flush()
+            assert.are.same(BAGS, db.want)
+        end)
+    end)
+
+    describe("combined bags frame", function()
+        local combined
+
+        -- One frame holds every bag. Loaded afresh, so the frame is there to be hooked.
+        before_each(function()
+            StubGame()
+            combined = NewFrame()
+            combined.CloseButton = NewFrame()
+            combined.CloseButton:SetScript("OnClick", function() combined:Hide() end)
+            _G.ContainerFrameCombinedBags = combined
+            _G.IsBagOpen = function(id) return combined.shown and slots[id] ~= nil end
+            _G.OpenBag = function(id)
+                opened[#opened + 1] = id
+                combined:Show()
+            end
+            Load({ want = { 0, 1, 2 } })
+            combined:Show()
+        end)
+
+        it("reopens after the game hides it", function()
+            combined:Hide()
+            timer.Flush()
+            assert.is_true(combined:IsShown())
+            assert.are.same(BAGS, opened)
+        end)
+
+        it("stays closed after its X button", function()
+            combined.CloseButton:Fire("OnClick")
+            timer.Flush()
+            assert.is_false(combined:IsShown())
+            assert.are.same({}, db.want)
+        end)
+    end)
+
+    describe("without ContainerFrameContainer", function()
+        before_each(function()
+            StubGame()
+            _G.ContainerFrameContainer = nil
+            for i, f in ipairs(frames) do
+                local name = "ContainerFrame" .. i
+                f.GetName = function() return name end
+                _G[name], _G[name .. "CloseButton"] = f, f.CloseButton
+                f.CloseButton = nil
+            end
+            Load()
+        end)
+
+        it("reopens bags the game closed", function()
+            OpenByPlayer()
+            _G.CloseAllBags()
+            timer.Flush()
+            assert.are.same(BAGS, opened)
+        end)
+
+        it("saves a close from a numbered X button", function()
+            OpenByPlayer()
+            _G.ContainerFrame2CloseButton:Fire("OnClick")
+            timer.Flush()
+            assert.are.same({ 0, 2 }, db.want)
+            assert.are.same({ 0, 2 }, OpenBags())
+        end)
+    end)
+
+    describe("ResetDefaults", function()
+        it("turns it back on, reagent bag included, and reopens the saved bags", function()
+            addon.Keep.SetReagent(false)
+            addon.Keep.SetEnabled(false)
+            db.want = { 0, 2 }
+            addon.Keep.ResetDefaults()
+            assert.is_true(db.enabled)
+            assert.is_true(db.reagent)
+            assert.are.same({ 0, 2 }, opened)
+        end)
+    end)
+
+    describe("status", function()
+        local function Status()
+            addon.messages = {}
+            addon.HandleKeepBagsCommand("status", "")
+            return addon.messages
+        end
+
+        it("counts the bags it keeps", function()
+            assert.are.same({ "on, keeping 0 bags open." }, Status())
+            db.want = { 0 }
+            assert.are.same({ "on, keeping 1 bag open." }, Status())
+            db.want = { 0, 1 }
+            assert.are.same({ "on, keeping 2 bags open." }, Status())
+        end)
+
+        it("says off", function()
+            addon.Keep.SetEnabled(false)
+            assert.are.same({ "off." }, Status())
+        end)
+    end)
+
+    describe("blocked command", function()
+        local HEADER = "blocked actions, newest first (/espiutils keep blocked clear to empty):"
+
+        local function Command(action, value)
+            addon.messages = {}
+            addon.HandleKeepBagsCommand(action, value or "")
+            return addon.messages
+        end
+
+        it("says when nothing is recorded", function()
+            assert.are.same({ "no blocked actions recorded." }, Command("blocked"))
+        end)
+
+        it("lists the entries, newest first", function()
+            Event(FORBIDDEN, "EspiUtils", "A")
+            ReopenOnce()
+            clock = 102
+            Event("ADDON_ACTION_BLOCKED", "EspiUtils", "B")
+            assert.are.same({
+                HEADER,
+                "  2026-01-01 00:00:00 ADDON_ACTION_BLOCKED B x1 combat=false reopened=0,1,2 (2.0s ago)",
+                "  2026-01-01 00:00:00 " .. FORBIDDEN .. " A x1 combat=false reopened=none (never)",
+            }, Command("blocked"))
+        end)
+
+        it("shows the time text of older saved entries", function()
+            db.blocked[1] = { when = "then", event = "E", func = "F", combat = true,
+                lastOpened = "0", lastOpenedAgo = "1.2s" }
+            assert.are.same({ HEADER, "  then E F x1 combat=true reopened=0 (1.2s)" }, Command("blocked"))
+        end)
+
+        it("takes clear in any case", function()
+            Event(FORBIDDEN, "EspiUtils", "A")
+            assert.are.same({ "blocked actions cleared." }, Command("blocked", "CLEAR"))
+        end)
+
+        it("prints usage for extra words", function()
+            local usage = {
+                "/espiutils keep " .. addon.Keep.Usage,
+                "no argument toggles; on keeps the bags open right now",
+            }
+            for _, words in ipairs({ { "", "x" }, { "on", "x" }, { "off", "x" }, { "status", "x" },
+                { "blocked", "x" }, { "blocked", "clear x" } }) do
+                assert.are.same(usage, Command(words[1], words[2]), words[1] .. " " .. words[2])
+            end
+            assert.is_true(db.enabled)
+        end)
+
+        it("is emptied by blocked clear", function()
+            Event(FORBIDDEN, "EspiUtils", "A")
+            assert.are.same({ "blocked actions cleared." }, Command("blocked", "clear"))
+            assert.are.same({}, db.blocked)
         end)
     end)
 end)

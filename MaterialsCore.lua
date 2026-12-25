@@ -5,11 +5,14 @@
 --     recipes   = outputItemID -> { recipeID, yield, varies, profession, reagents },
 --     settings  = { useIntermediates, expandOthers },
 --     profession = profession the open window reports (or nil),
---     reagents  = function(recipeID) -> { { id, qty }, ... } or nil when unreadable,
+--     reagents  = function(recipeID) -> { { id, qty, otherRanks }, ... }, items per craft (nil: 1),
+--                 whether that varies; or nil when unreadable,
 --     recipeName = function(recipeID) -> string or nil,
 --     owned     = function(itemID) -> count,
 --     itemName  = function(itemID) -> string,
 -- }
+-- A reagent's otherRanks lists the item IDs of its other quality ranks, when it has any. Rows
+-- and steps use id; owned items of every rank are added together.
 
 local _, EspiUtils = ...
 
@@ -37,6 +40,27 @@ local function AddRaw(id, need, ctx)
     ctx.rawNeed[id] = ctx.rawNeed[id] + need
 end
 
+-- Adds the other ranks of each reagent to ranks: itemID -> { [other itemID] = true }.
+local function NoteRanks(ranks, reagents)
+    for _, reagent in ipairs(reagents) do
+        -- Most reagents have no other ranks, and this runs over every known recipe.
+        if reagent.otherRanks then
+            local others = ranks[reagent.id] or {}
+            ranks[reagent.id] = others
+            for _, other in ipairs(reagent.otherRanks) do
+                if other ~= reagent.id then others[other] = true end
+            end
+        end
+    end
+end
+
+-- How many of id are owned, its other quality ranks included.
+local function Owned(id, ctx)
+    local count = ctx.src.owned(id)
+    for other in pairs(ctx.ranks[id] or {}) do count = count + ctx.src.owned(other) end
+    return count
+end
+
 local function Expand(id, need, ctx, top, path, depth)
     local entry = depth <= MAX_DEPTH and not path[id] and Lookup(id, ctx, top)
     if not entry then
@@ -44,15 +68,20 @@ local function Expand(id, need, ctx, top, path, depth)
         return
     end
     if ctx.src.settings.useIntermediates then
-        if ctx.pool[id] == nil then ctx.pool[id] = ctx.src.owned(id) end
+        if ctx.pool[id] == nil then ctx.pool[id] = Owned(id, ctx) end
         local take = math.min(ctx.pool[id], need)
         ctx.pool[id] = ctx.pool[id] - take
         need = need - take
         -- Intermediates used from the bags still get a row, or they vanish from the list.
         AddRaw(id, take, ctx)
     end
+    -- Leftovers of earlier crafts come next. They were never in the bags, so they get no row.
+    local spare = math.min(ctx.surplus[id] or 0, need)
+    need = need - spare
+    ctx.surplus[id] = (ctx.surplus[id] or 0) - spare
     if need <= 0 then return end
     local crafts = math.ceil(need / entry.yield)
+    ctx.surplus[id] = ctx.surplus[id] + crafts * entry.yield - need
     local step = ctx.stepOf[id]
     if not step then
         step = { id = id, crafts = 0, yield = entry.yield }
@@ -86,28 +115,50 @@ local function OrderSteps(ctx)
     return ordered
 end
 
+-- Name shown for a list entry: the one saved when it was added, else the live recipe name.
+local function EntryName(entry, recipeName)
+    return entry.name or recipeName(entry.recipeID) or ("recipe " .. entry.recipeID)
+end
+
 -- Combined breakdown of a craft list (one entry for a single recipe). entries = { { recipeID, count, name }, ... } (name optional).
--- One pass shares the bag stock of intermediates and the material rows across every entry.
--- Returns { entries = { {recipeID, name, count} }, raw = { {id, need, have, short, name} },
+-- One pass shares the bag stock of intermediates, the leftovers of their crafts and the material
+-- rows across every entry.
+-- Returns { entries = { {recipeID, name, count, yield} }, raw = { {id, need, have, short, name} },
 -- steps = { {id, crafts, yield} }, varies }. Entries whose reagents can't be read are left out;
 -- nil when none can be read.
 local function ComputeList(src, entries)
     local ctx = {
         src = src,
-        raw = {}, rawNeed = {}, steps = {}, stepOf = {}, pool = {}, varies = false,
+        raw = {}, rawNeed = {}, steps = {}, stepOf = {}, varies = false,
+        pool = {},    -- itemID -> owned intermediates not used yet
+        surplus = {}, -- itemID -> crafted intermediates not used yet
+        ranks = {},   -- see NoteRanks
     }
     local result = { entries = {}, raw = {} }
+    -- Ranks are gathered before anything is counted: a recipe saved without them may share a
+    -- reagent with one that has them.
+    local reagentsOf, yieldOf = {}, {}
+    for _, entry in ipairs(entries) do
+        local reagents, yield, varies = src.reagents(entry.recipeID)
+        yield = yield or 1
+        reagentsOf[entry.recipeID], yieldOf[entry.recipeID] = reagents, yield
+        -- A yield of 1 isn't shown, so there is no minimum to explain.
+        if varies and yield > 1 then ctx.varies = true end
+        NoteRanks(ctx.ranks, reagents or {})
+    end
+    for _, recipe in pairs(src.recipes) do NoteRanks(ctx.ranks, recipe.reagents or {}) end
     for _, entry in ipairs(entries) do
         local id = entry.recipeID
-        local reagents = src.reagents(id)
+        local reagents = reagentsOf[id]
         if reagents and #reagents > 0 then
             for _, reagent in ipairs(reagents) do
                 Expand(reagent.id, reagent.qty * entry.count, ctx, id, {}, 1)
             end
             result.entries[#result.entries + 1] = {
                 recipeID = id,
-                name = entry.name or src.recipeName(id) or ("recipe " .. id),
+                name = EntryName(entry, src.recipeName),
                 count = entry.count,
+                yield = yieldOf[id],
             }
         end
     end
@@ -116,7 +167,7 @@ local function ComputeList(src, entries)
     result.steps = OrderSteps(ctx)
     for _, id in ipairs(ctx.raw) do
         local need = ctx.rawNeed[id]
-        local have = src.owned(id)
+        local have = Owned(id, ctx)
         result.raw[#result.raw + 1] = { id = id, need = need, have = have, short = math.max(0, need - have),
             name = src.itemName(id) }
     end
@@ -168,6 +219,7 @@ EspiUtils.MaterialsCore = {
     MAX_DEPTH = MAX_DEPTH,
     MAX_COUNT = MAX_COUNT,
     ComputeList = ComputeList,
+    EntryName = EntryName,
     ClampCount = ClampCount,
     AddEntry = AddEntry,
     SanitizeList = SanitizeList,

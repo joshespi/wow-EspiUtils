@@ -1,6 +1,6 @@
 -- Unit specs for ClassBuffs.lua, run with: busted spec/classbuffs_spec.lua
 -- Fake units carry auras, and UNIT_AURA is delivered only to the frames registered for it.
--- The reminder API is a stand-in: it keeps the module's evaluate and counts Update calls.
+-- The reminder API is the real one, except that Update only counts its calls.
 
 local helpers = require("helpers")
 
@@ -8,7 +8,7 @@ local GLOBALS = {
     "CreateFrame", "C_Spell", "C_UnitAuras", "C_Timer", "C_Secrets", "issecretvalue", "wipe", "unpack",
     "GetTime", "IsPlayerSpell", "IsSpellKnown", "IsInRaid", "IsInGroup", "GetNumGroupMembers",
     "UnitExists", "UnitIsUnit", "UnitIsConnected", "UnitIsDeadOrGhost", "UnitIsVisible",
-    "UnitInRange", "UnitPowerType", "UnitName", "IsPlayerInWorld",
+    "UnitInRange", "UnitPowerType", "UnitPowerMax", "C_SpellBook", "UnitName", "IsPlayerInWorld",
 }
 
 local SECRET = {} -- what the fake client treats as a secret value
@@ -25,7 +25,7 @@ describe("ClassBuffs", function()
 
     -- A member who is connected, alive, visible, in range and has mana.
     local function Unit(name)
-        return { name = name, connected = true, visible = true, inRange = true, power = 0, auras = {} }
+        return { name = name, connected = true, visible = true, inRange = true, checkedRange = true, power = 0, auras = {} }
     end
 
     local function Give(unit, spell, left, extra)
@@ -38,7 +38,7 @@ describe("ClassBuffs", function()
     end
 
     -- opts: class, known (set of spell IDs, default all of SPELLS), party (names), raid (names,
-    -- raid1 is the player), lead
+    -- raid1 is the player), lead, unknown (an event the client raises an error for)
     local function Load(opts)
         w = { now = 1000, lastId = 0, units = { player = Unit("Me") }, reads = {},
             updates = 0, raid = opts.raid ~= nil, known = opts.known }
@@ -55,6 +55,7 @@ describe("ClassBuffs", function()
         _G.GetTime = function() return w.now end
         _G.IsPlayerSpell = function(id) return SPELLS[id] ~= nil and (not w.known or w.known[id] == true) end
         _G.IsSpellKnown = nil
+        _G.C_SpellBook = nil
         _G.IsInRaid = function() return w.raid end
         _G.IsInGroup = function() return w.raid or w.units.party1 ~= nil end
         _G.GetNumGroupMembers = function() return opts.raid and #opts.raid or 0 end
@@ -63,8 +64,9 @@ describe("ClassBuffs", function()
         _G.UnitIsConnected = function(u) return w.units[u].connected end
         _G.UnitIsDeadOrGhost = function(u) return w.units[u].dead or false end
         _G.UnitIsVisible = function(u) return w.units[u].visible end
-        _G.UnitInRange = function(u) return w.units[u].inRange, true end
+        _G.UnitInRange = function(u) return w.units[u].inRange, w.units[u].checkedRange end
         _G.UnitPowerType = function(u) return w.units[u].power end
+        _G.UnitPowerMax = nil
         _G.UnitName = function(u) return w.units[u].name end
         _G.IsPlayerInWorld = function() return false end
         _G.C_Spell = {
@@ -80,21 +82,32 @@ describe("ClassBuffs", function()
             end,
         }
         events = helpers.FakeEvents()
+        if opts.unknown then events.unknown[opts.unknown] = true end
         _G.CreateFrame = events.CreateFrame
 
         addon = helpers.FakeAddon({
             PlayerClass = opts.class,
-            Banner = { InCombat = function() return w.combat or false end },
-            NewBuffReminderAPI = function(o)
-                w.options = o
-                return { Update = function() w.updates = w.updates + 1 end, OnRestrictionChanged = function() end }
-            end,
+            Banner = {
+                InCombat = function() return w.combat or false end,
+                OnVisibilityChanged = function() end,
+            },
         })
+        w.options = helpers.LoadBuffReminder(addon, function(api)
+            api.Update = function() w.updates = w.updates + 1 end
+        end)
         assert(loadfile("ClassBuffs.lua"))("EspiUtils", addon)
-        addon.InitializeRebuff({ rebuff = { lead = opts.lead } })
+        addon.InitializeRebuff({ lead = opts.lead })
     end
 
     local function Fire(...) events.Fire(...) end
+
+    -- Whether UNIT_AURA is registered for every unit, not just the player and party.
+    local function GlobalAuras()
+        for _, frame in ipairs(events.frames) do
+            if frame.registered.UNIT_AURA == true then return true end
+        end
+        return false
+    end
 
     local function Evaluate() return w.options.evaluate() end
 
@@ -118,10 +131,10 @@ describe("ClassBuffs", function()
             Give("player", "Inner Fire")
         end)
 
-        it("reports nothing when every buff is present", function()
+        it("reports nothing when every buff is present, and checks the group again in 3 seconds", function()
             local text, _, delay = Evaluate()
             assert.is_nil(text)
-            assert.is_nil(delay)
+            assert.equals(3, delay)
         end)
 
         it("reports a missing self buff, with its spell's icon", function()
@@ -158,12 +171,32 @@ describe("ClassBuffs", function()
             assert.equals("Power Word: Fortitude on Bob expires in 0:45", (Evaluate()))
         end)
 
-        it("waits until a buff comes within the lead", function()
+        it("waits until a buff comes within the lead when alone", function()
+            Load({ class = "PRIEST" })
             Give("player", "Inner Fire", 500)
-            Give("party1", "Power Word: Fortitude", 300)
+            Give("player", "Power Word: Fortitude", 300)
             local text, _, delay = Evaluate()
             assert.is_nil(text)
             assert.equals(180, delay)
+        end)
+
+        it("counts another caster's version the player doesn't know", function()
+            w.known = { [1243] = true, [588] = true }
+            Fire("SPELLS_CHANGED")
+            w.units.party1.auras = {}
+            Give("party1", "Prayer of Fortitude")
+            assert.is_nil((Evaluate()))
+            Give("party1", "Prayer of Fortitude", 60)
+            Aura("party1")
+            assert.equals("Power Word: Fortitude on Bob expires in 1:00", (Evaluate()))
+        end)
+
+        it("knows spells through C_SpellBook when the old functions are gone", function()
+            _G.IsPlayerSpell = nil
+            _G.C_SpellBook = { IsSpellKnown = function(id) return id == 588 end }
+            Fire("SPELLS_CHANGED")
+            w.units.player.auras = {}
+            assert.equals("Inner Fire missing", (Evaluate()))
         end)
 
         it("does not scan a buff whose spells the player doesn't know", function()
@@ -203,6 +236,85 @@ describe("ClassBuffs", function()
                 assert.equals("Power Word: Fortitude missing on Bob", (Evaluate()))
             end)
         end
+    end)
+
+    describe("members coming and going", function()
+        local bob
+
+        before_each(function()
+            Load({ class = "PRIEST", party = { "Bob" } })
+            Give("player", "Power Word: Fortitude")
+            Give("player", "Inner Fire")
+            bob = w.units.party1
+        end)
+
+        it("drops the reminder for a member who leaves range, and keeps checking", function()
+            local text, _, delay = Evaluate()
+            assert.equals("Power Word: Fortitude missing on Bob", text)
+            assert.equals(3, delay)
+
+            bob.inRange = false
+            text, _, delay = Evaluate()
+            assert.is_nil(text)
+            assert.equals(3, delay)
+        end)
+
+        it("notices a buffed member who leaves and returns unbuffed", function()
+            Give("party1", "Power Word: Fortitude")
+            local text, _, delay = Evaluate()
+            assert.is_nil(text)
+            assert.equals(3, delay)
+
+            bob.inRange = false
+            bob.auras = {} -- unseen: no event
+            text, _, delay = Evaluate()
+            assert.is_nil(text)
+            assert.equals(3, delay)
+            bob.inRange = true
+            assert.equals("Power Word: Fortitude missing on Bob", (Evaluate()))
+        end)
+
+        it("reports a member who returns unbuffed, until buffed", function()
+            bob.inRange = false
+            assert.is_nil((Evaluate()))
+            bob.inRange = true
+            assert.equals("Power Word: Fortitude missing on Bob", (Evaluate()))
+
+            Give("party1", "Power Word: Fortitude")
+            Aura("party1")
+            assert.is_nil((Evaluate()))
+        end)
+
+        it("keeps checking for an unreachable member while a self buff is missing", function()
+            bob.inRange = false
+            w.units.player.auras["Inner Fire"] = nil
+            local text, _, delay = Evaluate()
+            assert.equals("Inner Fire missing", text)
+            assert.equals(3, delay)
+        end)
+
+        it("keeps an earlier check for a buff about to come within the lead", function()
+            bob.inRange = false
+            Give("player", "Inner Fire", 122)
+            assert.equals(2, (select(3, Evaluate())))
+            Give("player", "Inner Fire", 500)
+            Aura("player")
+            assert.equals(3, (select(3, Evaluate())))
+        end)
+
+        it("does not recheck a group buff missing while solo", function()
+            Load({ class = "PRIEST" })
+            local text, _, delay = Evaluate()
+            assert.equals("Power Word: Fortitude missing", text)
+            assert.is_nil(delay)
+        end)
+
+        it("counts a secret range as in range", function()
+            bob.inRange, bob.checkedRange = false, SECRET
+            assert.equals("Power Word: Fortitude missing on Bob", (Evaluate()))
+            bob.inRange, bob.checkedRange = SECRET, true
+            assert.equals("Power Word: Fortitude missing on Bob", (Evaluate()))
+        end)
     end)
 
     describe("mana-only buffs", function()
@@ -322,16 +434,42 @@ describe("ClassBuffs", function()
             assert.is_nil(w.reads.party1)
         end)
 
-        it("ignores raid members' aura events on the global event", function()
+        it("does not register the global aura event in a raid", function()
             Load({ class = "WARRIOR", raid = { "Me", "Bob" } })
+            assert.is_false(GlobalAuras())
             assert.is_false(Aura("raid2"))
             assert.is_true(Aura("player"))
+        end)
+    end)
+
+    describe("InitializeRebuff", function()
+        it("registers its events in order", function()
+            Load({ class = "PRIEST" })
+            -- The three aura registrations are the player and party unit frames.
+            assert.same({ "UNIT_AURA", "UNIT_AURA", "UNIT_AURA", "GROUP_ROSTER_UPDATE", "SPELLS_CHANGED",
+                "ADDON_RESTRICTION_STATE_CHANGED", "PLAYER_UPDATE_RESTING" }, events.registered)
+        end)
+
+        it("still starts on a client that raises an error for an unknown event", function()
+            Load({ class = "PRIEST", unknown = "ADDON_RESTRICTION_STATE_CHANGED" })
+            assert.same({ "UNIT_AURA", "UNIT_AURA", "UNIT_AURA", "GROUP_ROSTER_UPDATE", "SPELLS_CHANGED",
+                "PLAYER_UPDATE_RESTING" }, events.registered)
+            Fire("SPELLS_CHANGED")
+            timer.Flush()
+            assert.equals(1, w.updates)
+        end)
+
+        it("registers nothing for a class without tracked buffs", function()
+            Load({ class = "ROGUE" })
+            assert.is_false(addon.Rebuff.HasBuffs())
+            assert.same({}, events.registered)
         end)
     end)
 
     describe("group changes", function()
         it("scans raid members, listing yourself once", function()
             Load({ class = "PRIEST", raid = { "Me", "Bob" } })
+            assert.is_true(GlobalAuras())
             Give("player", "Power Word: Fortitude")
             Give("player", "Inner Fire")
             assert.equals("Power Word: Fortitude missing on Bob", (Evaluate()))

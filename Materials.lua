@@ -2,11 +2,13 @@
 -- crafts in the Create box. Recipes are indexed by output item while a profession is
 -- open and saved per character, so intermediates from other professions resolve too.
 -- Recipes added to the craft list are summed into one breakdown instead.
+-- Holds the data, settings and chat commands; the panel that shows them is MaterialsPanel.lua.
 
 local _, EspiUtils = ...
 
 local Print = EspiUtils.Printer("Materials", "66ccff")
-local Core = EspiUtils.MaterialsCore -- loaded first (see the TOC)
+local Core = EspiUtils.MaterialsCore   -- both loaded first (see the TOC)
+local Panel = EspiUtils.MaterialsPanel
 
 local DEFAULTS = {
     enabled = true,
@@ -15,16 +17,19 @@ local DEFAULTS = {
     useIntermediates = true,
     expandOthers = true,
 }
-local PANEL_WIDTH = 330
-local ROW_HEIGHT = 18
-local LIST_ROW_HEIGHT = 22
-local LIST_TOP = -54        -- y of the first craft list row, below the Add and Clear buttons
-local SHIFT_STEP = 5        -- shift-click on - or + changes the count by this much
 
 local db                    -- EspiUtilsDB.materials
 local recipes               -- db.recipes: outputItemID -> { recipeID, yield, varies, profession, reagents }
 local craftList             -- db.list: the craft list, { { recipeID, count, name }, ... }
 local selectedRecipe        -- recipeID last shown in the crafting page
+local indexed = {}          -- recipeID -> true once fully read this session
+
+local view                  -- what MaterialsPanel's Attach returned; nil until the panel exists
+
+-- Called after every change to what the panel shows. The panel debounces its refreshes.
+local function OnChanged()
+    if view then view.Refresh() end
+end
 
 local TS = C_TradeSkillUI
 -- Needs the Dragonflight-era professions API; checked once at init.
@@ -43,50 +48,87 @@ end
 
 local function CurrentProfession()
     local ok, info = pcall(TS.GetBaseProfessionInfo)
-    return ok and info and info.professionID or nil
+    local id = ok and info and info.professionID
+    return id and id ~= 0 and id or nil -- 0 until the window has its data
 end
 
--- The basic reagents of a schematic as { { id, qty }, ... }.
+-- The basic reagents of a schematic as { { id, qty, otherRanks }, ... }. A slot lists one item
+-- per quality rank: id is the first, otherRanks the rest (nil when there are none).
+-- Also returns whether every needed slot had an item; one may not if its data isn't loaded.
 local function ReadReagents(schematic)
     -- Only optional and finishing slots are skipped; clients differ on how basic slots are typed.
     local kinds = Enum and Enum.CraftingReagentType
     local modifying, finishing = kinds and kinds.Modifying, kinds and kinds.Finishing
-    local list = {}
+    local list, complete = {}, true
     for _, slot in ipairs(schematic.reagentSlotSchematics or {}) do
         local reagent = slot.reagents and slot.reagents[1]
-        if reagent and reagent.itemID and (slot.reagentType == nil or (slot.reagentType ~= modifying and slot.reagentType ~= finishing))
-            and (slot.quantityRequired or 0) > 0 then
-            list[#list + 1] = { id = reagent.itemID, qty = slot.quantityRequired }
+        local needed = (slot.reagentType == nil or (slot.reagentType ~= modifying and slot.reagentType ~= finishing))
+            and (slot.quantityRequired or 0) > 0
+        if needed and not (reagent and reagent.itemID) then
+            complete = false
+        elseif needed then
+            local otherRanks
+            for i = 2, #slot.reagents do
+                local other = slot.reagents[i].itemID
+                if other then
+                    otherRanks = otherRanks or {}
+                    otherRanks[#otherRanks + 1] = other
+                end
+            end
+            list[#list + 1] = { id = reagent.itemID, qty = slot.quantityRequired, otherRanks = otherRanks }
         end
     end
-    return list
+    return list, complete
 end
 
+-- Items made per craft (the minimum), and whether that varies.
+local function ReadYield(schematic)
+    local low = schematic.quantityMin or 1
+    return math.max(1, low), schematic.quantityMax ~= nil and schematic.quantityMax ~= low
+end
+
+-- Whether the open window lists this character's own recipes. Linked, guild and NPC windows
+-- list someone else's as learned. Clients may lack any of these functions.
+local function ShowsOwnRecipes()
+    for _, name in ipairs({ "IsTradeSkillLinked", "IsTradeSkillGuild", "IsTradeSkillGuildMember", "IsNPCCrafting" }) do
+        if TS[name] and TS[name]() then return false end
+    end
+    return true
+end
+
+-- Reads the learned recipes not read yet this session into the index.
 local function IndexRecipes()
+    if not ShowsOwnRecipes() then return end
+    -- Between two professions the lists may still be the old one's; a list update follows.
+    if TS.IsDataSourceChanging and TS.IsDataSourceChanging() then return end
     local profession = CurrentProfession()
+    local changed = false
     for _, id in ipairs(TS.GetAllRecipeIDs() or {}) do
-        local info = TS.GetRecipeInfo(id)
+        local info = not indexed[id] and TS.GetRecipeInfo(id)
         if info and info.learned then
             local schematic = TS.GetRecipeSchematic(id, false)
             local output = schematic and schematic.outputItemID
             if output then
-                local reagents = ReadReagents(schematic)
-                local low = schematic.quantityMin or 1
-                local yield = math.max(1, low)
+                local reagents, complete = ReadReagents(schematic)
+                local yield, varies = ReadYield(schematic)
                 local old = recipes[output]
                 -- Two recipes for one item: keep the higher yield.
                 if #reagents > 0 and (not old or old.recipeID == id or yield > old.yield) then
                     recipes[output] = {
                         recipeID = id,
                         yield = yield,
-                        varies = schematic.quantityMax ~= nil and schematic.quantityMax ~= low,
+                        varies = varies,
                         profession = profession,
                         reagents = reagents,
                     }
+                    changed = true
                 end
+                -- Anything not loaded yet is read again on the next list update.
+                if complete and #reagents > 0 and profession then indexed[id] = true end
             end
         end
     end
+    if changed then OnChanged() end
 end
 
 local ScheduleIndex = EspiUtils.Debounce(IndexRecipes, 0.5)
@@ -106,7 +148,7 @@ local function BuildSource(store, index)
         profession = CurrentProfession(),
         reagents = function(id)
             local schematic = TS.GetRecipeSchematic(id, false)
-            return schematic and ReadReagents(schematic) or nil
+            if schematic then return (ReadReagents(schematic)), ReadYield(schematic) end
         end,
         recipeName = RecipeName,
         owned = function(id)
@@ -127,49 +169,46 @@ local function Preview(count)
     return selectedRecipe and { { recipeID = selectedRecipe, count = count } } or nil
 end
 
--- Heading for a breakdown: "Craft list", or "name xN" for a preview.
-local function BreakdownTitle(result, entries)
-    if entries == craftList then return "Craft list" end
-    local entry = result.entries[1]
-    return ("%s x%d"):format(entry.name, entry.count)
-end
-
 local VARIES_NOTE = "Some yields vary; the minimum is assumed."
 
--- "Craft N x item" lines for a breakdown, intermediates first and the listed recipes last.
+-- N is the number of crafts; the items made are added when that is a different number.
+local function CraftLine(crafts, name, yield)
+    local line = ("Craft %d x %s"):format(crafts, name)
+    return yield > 1 and ("%s (makes %d)"):format(line, crafts * yield) or line
+end
+
+-- The craft lines of a breakdown, intermediates first and the listed recipes last.
 local function CraftLines(result)
     local lines = {}
     for _, step in ipairs(result.steps) do
-        lines[#lines + 1] = ("Craft %d x %s"):format(step.crafts * step.yield, ItemName(step.id))
+        lines[#lines + 1] = CraftLine(step.crafts, ItemName(step.id), step.yield)
     end
     for _, entry in ipairs(result.entries) do
-        lines[#lines + 1] = ("Craft %d x %s"):format(entry.count, entry.name)
+        lines[#lines + 1] = CraftLine(entry.count, entry.name, entry.yield)
     end
     return lines
 end
 
--- Count from Blizzard's Create box; 1 when it isn't there.
-local function CraftCount()
-    local page = ProfessionsFrame and ProfessionsFrame.CraftingPage
-    local box = page and page.CreateMultipleInputBox
-    local value = box and box.GetValue and box:GetValue()
-    return math.max(1, tonumber(value) or 1)
+-- ComputeList's result for entries plus what the panel and the chat both show: title ("Craft
+-- list", or "name xN" for a preview), lines (the craft lines) and note (nil unless yields vary).
+-- nil when none can be read.
+local function Breakdown(entries)
+    local result = Compute(entries)
+    if not result then return nil end
+    local first = result.entries[1]
+    result.title = entries == craftList and "Craft list" or ("%s x%d"):format(first.name, first.count)
+    result.lines = CraftLines(result)
+    result.note = result.varies and VARIES_NOTE or nil
+    return result
 end
 
 -- Craft list --------------------------------------------------------------------------
-
-local ScheduleRefresh -- defined with the panel below
-
--- Name shown for a list entry: the one saved when it was added, else the live recipe name.
-local function EntryName(entry)
-    return entry.name or RecipeName(entry.recipeID) or ("recipe " .. entry.recipeID)
-end
 
 -- Adds count of recipeID to the list, or adds count to its entry if it's already listed.
 local function AddToList(recipeID, count)
     -- Name saved now: it may not resolve later while another profession is open.
     local entry = Core.AddEntry(craftList, recipeID, count, RecipeName(recipeID))
-    ScheduleRefresh()
+    OnChanged()
     return entry
 end
 
@@ -177,255 +216,51 @@ local function SetEntryCount(i, count)
     local entry = craftList[i]
     if not entry then return end
     entry.count = Core.ClampCount(count)
-    ScheduleRefresh()
-end
-
-local listRows = {} -- craft list rows of the panel, by index
-
--- A count box being typed in commits now, while its row index still points at its entry:
--- clicking a button doesn't take the focus away, and removing an entry shifts the rows.
-local function CommitFocusedBox()
-    for _, row in ipairs(listRows) do
-        if row.box:HasFocus() then row.box:ClearFocus() end
-    end
+    OnChanged()
 end
 
 local function RemoveEntry(i)
     if not craftList[i] then return end
-    CommitFocusedBox()
     table.remove(craftList, i)
-    ScheduleRefresh()
+    OnChanged()
 end
 
 local function ClearList()
-    CommitFocusedBox()
     wipe(craftList)
-    ScheduleRefresh()
+    OnChanged()
 end
 
 -- Panel -------------------------------------------------------------------------------
 
-local panel, toggle
-local rows = {}
-local stepLines = {}
-local lastCount
-
-local function NewText(parent, template, justify)
-    local fs = parent:CreateFontString(nil, "ARTWORK", template or "GameFontHighlightSmall")
-    fs:SetJustifyH(justify or "LEFT")
-    return fs
-end
-
-local function NewButton(text, width)
-    local button = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    button:SetSize(width, 18)
-    button:SetText(text)
-    return button
-end
-
-local function GetRow(i)
-    local row = rows[i]
-    if row then return row end
-    row = {}
-    row.icon = panel:CreateTexture(nil, "ARTWORK")
-    row.icon:SetSize(14, 14)
-    row.name = NewText(panel)
-    row.name:SetWidth(150)
-    row.need = NewText(panel, nil, "RIGHT")
-    row.need:SetWidth(40)
-    row.have = NewText(panel, nil, "RIGHT")
-    row.have:SetWidth(40)
-    row.short = NewText(panel, nil, "RIGHT")
-    row.short:SetWidth(40)
-    row.name:SetPoint("LEFT", row.icon, "RIGHT", 4, 0)
-    row.have:SetPoint("LEFT", row.need, "RIGHT", 6, 0)
-    row.short:SetPoint("LEFT", row.have, "RIGHT", 6, 0)
-    rows[i] = row
-    return row
-end
-
--- Material rows start below the craft list, so they're placed on every render.
-local function PlaceRow(row, y)
-    row.icon:ClearAllPoints()
-    row.icon:SetPoint("TOPLEFT", 10, y)
-    row.need:ClearAllPoints()
-    row.need:SetPoint("TOPLEFT", 188, y - 1)
-end
-
--- Material and craft list rows hold nothing but their widgets.
-local function SetRowShown(row, on)
-    for _, widget in pairs(row) do widget:SetShown(on) end
-end
-
--- Typed count: a whole number >= 1 is kept, anything else puts the saved count back.
-local function CommitBox(box, i)
-    local entry = craftList[i]
-    if not entry then return end
-    local value = tonumber(box:GetText())
-    if value and value >= 1 then
-        SetEntryCount(i, value)
-    else
-        box:SetText(entry.count)
-    end
-end
-
-local function StepButtonClick(i, sign)
-    local entry = craftList[i]
-    if not entry then return end
-    SetEntryCount(i, entry.count + sign * (IsShiftKeyDown() and SHIFT_STEP or 1))
-end
-
--- Craft list row i: name, -, count box, +, x. Rows keep their index; the list reuses them.
-local function GetListRow(i)
-    local row = listRows[i]
-    if row then return row end
-    row = {}
-    local y = LIST_TOP - (i - 1) * LIST_ROW_HEIGHT
-    row.name = NewText(panel)
-    row.name:SetWidth(180)
-    row.name:SetWordWrap(false)
-    row.name:SetPoint("TOPLEFT", 10, y - 3)
-    row.minus = NewButton("-", 22)
-    row.minus:SetPoint("TOPLEFT", 196, y)
-    row.minus:SetScript("OnClick", function() StepButtonClick(i, -1) end)
-    row.box = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
-    row.box:SetSize(34, 18)
-    row.box:SetPoint("TOPLEFT", 228, y)
-    row.box:SetAutoFocus(false)
-    row.box:SetNumeric(true)
-    row.box:SetMaxLetters(#tostring(Core.MAX_COUNT))
-    row.box:SetJustifyH("CENTER")
-    row.box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-    row.box:SetScript("OnEditFocusLost", function(self) CommitBox(self, i) end)
-    row.box:SetScript("OnEscapePressed", function(self)
-        local entry = craftList[i]
-        if entry then self:SetText(entry.count) end
-        self:ClearFocus()
-    end)
-    row.plus = NewButton("+", 22)
-    row.plus:SetPoint("TOPLEFT", 268, y)
-    row.plus:SetScript("OnClick", function() StepButtonClick(i, 1) end)
-    row.remove = NewButton("x", 22)
-    row.remove:SetPoint("TOPLEFT", 294, y)
-    row.remove:SetScript("OnClick", function() RemoveEntry(i) end)
-    EspiUtils.SetTooltip(row.minus, function() return "Fewer", "Shift-click for " .. SHIFT_STEP .. " fewer." end)
-    EspiUtils.SetTooltip(row.plus, function() return "More", "Shift-click for " .. SHIFT_STEP .. " more." end)
-    EspiUtils.SetTooltip(row.remove, function() return "Remove", "Takes this recipe off the craft list." end)
-    listRows[i] = row
-    return row
-end
-
-local function GetStepLine(i, y)
-    local fs = stepLines[i]
-    if not fs then
-        fs = NewText(panel)
-        fs:SetWidth(PANEL_WIDTH - 20)
-        stepLines[i] = fs
-    end
-    fs:ClearAllPoints()
-    fs:SetPoint("TOPLEFT", 10, y)
-    return fs
-end
-
--- Fills the craft list rows; returns the y below them. Entries the breakdown left out
--- (reagents unreadable) are greyed.
-local function RenderList(result)
-    local readable = {}
-    for _, entry in ipairs(result and result.entries or {}) do readable[entry.recipeID] = true end
-    local y = LIST_TOP
-    for i, entry in ipairs(craftList) do
-        local row = GetListRow(i)
-        SetRowShown(row, true)
-        local name = EntryName(entry)
-        row.name:SetText(readable[entry.recipeID] and name or ("|cff999999" .. name .. "|r"))
-        if not row.box:HasFocus() then row.box:SetText(entry.count) end
-        y = y - LIST_ROW_HEIGHT
-    end
-    if #craftList > 0 then y = y - 4 end
-    return y
-end
-
-local function RenderPanel()
-    -- Not IsShown: that stays true while the professions window is closed. OnShow refreshes.
-    if not (panel and panel:IsVisible()) then return end
-    local listed = #craftList > 0
-    lastCount = CraftCount()
-    -- An empty list previews the selected recipe at the Create box count.
-    local entries = listed and craftList or Preview(lastCount)
-    local result = entries and Compute(entries)
-    for _, row in ipairs(rows) do SetRowShown(row, false) end
-    for _, row in ipairs(listRows) do SetRowShown(row, false) end
-    for _, fs in ipairs(stepLines) do fs:Hide() end
-    panel.add:SetEnabled(selectedRecipe ~= nil)
-    panel.clear:SetEnabled(listed)
-    local y = RenderList(result)
-    panel.columns:SetShown(result ~= nil)
-    if not result then
-        panel.title:SetText(listed and "Craft list" or "Raw materials")
-        panel.empty:SetText(listed and "No reagents found for the craft list."
-            or selectedRecipe and "No reagents found for the selected recipe."
-            or "Select a recipe to see its raw materials.")
-        panel.empty:ClearAllPoints()
-        panel.empty:SetPoint("TOPLEFT", 10, y)
-        panel.empty:Show()
-        panel:SetHeight(-y + 38)
-        return
-    end
-    panel.empty:Hide()
-    panel.title:SetText(BreakdownTitle(result, entries))
-    panel.firstColumn:ClearAllPoints()
-    panel.firstColumn:SetPoint("TOPLEFT", 188, y)
-    y = y - 22
-    for i, item in ipairs(result.raw) do
-        local row = GetRow(i)
-        PlaceRow(row, y)
-        SetRowShown(row, true)
-        row.icon:SetTexture(C_Item.GetItemIconByID(item.id))
-        row.name:SetText(item.name)
-        row.need:SetText(item.need)
-        row.have:SetText(item.have)
-        if item.short > 0 then
-            row.short:SetText("|cffff6060" .. item.short .. "|r")
-        else
-            row.short:SetText("|cff60ff60ok|r")
-        end
-        y = y - ROW_HEIGHT
-    end
-    y = y - 8
-    local line = 0
-    local function AddLine(text)
-        line = line + 1
-        local fs = GetStepLine(line, y)
-        fs:SetText(text)
-        fs:Show()
-        y = y - ROW_HEIGHT
-    end
-    if #result.steps > 0 or #result.entries > 1 then AddLine("|cffffd100Craft in this order|r") end
-    for _, text in ipairs(CraftLines(result)) do AddLine(text) end
-    if result.varies then AddLine("|cff999999" .. VARIES_NOTE .. "|r") end
-    panel:SetHeight(-y + 12)
-end
-
-local function Refresh()
-    if InCombatLockdown() then return end -- PLAYER_REGEN_ENABLED refreshes again
-    RenderPanel()
-end
-
-ScheduleRefresh = EspiUtils.Debounce(Refresh, 0.1)
-
 -- Shows or hides the panel and its toggle button to match the settings, once attached.
 local function UpdateShown()
-    if not toggle then return end
-    panel:SetShown(db.enabled and db.showPanel)
-    toggle:SetShown(db.enabled)
-    toggle:SetText(db.showPanel and "Mats <" or "Mats >")
+    if view then view.UpdateShown(db.enabled) end
 end
 
 local function SetPanelShown(on)
     db.showPanel = on and true or false
     UpdateShown()
-    ScheduleRefresh()
+    OnChanged()
 end
+
+-- What the panel reads and changes (see MaterialsPanel.lua).
+local model = {
+    List = function() return craftList end,
+    EntryName = function(entry) return Core.EntryName(entry, RecipeName) end,
+    SetCount = SetEntryCount,
+    Remove = RemoveEntry,
+    Clear = ClearList,
+    AddSelected = function() AddToList(selectedRecipe, Panel.CraftCount()) end,
+    -- An empty list previews the selected recipe at the Create box count.
+    Breakdown = function(count) return Breakdown(#craftList > 0 and craftList or Preview(count)) end,
+    Selected = function() return selectedRecipe end,
+    Select = function(recipeID)
+        selectedRecipe = recipeID
+        OnChanged()
+    end,
+    IsShown = function() return db.showPanel end,
+    SetShown = SetPanelShown,
+}
 
 local function GetSchematicForm()
     local page = _G.ProfessionsFrame and _G.ProfessionsFrame.CraftingPage
@@ -433,79 +268,9 @@ local function GetSchematicForm()
 end
 
 local function AttachPanel(form)
-    local frame = _G.ProfessionsFrame
-    local page = frame.CraftingPage
-
-    panel = CreateFrame("Frame", nil, frame, "BackdropTemplate")
-    panel:SetSize(PANEL_WIDTH, 90)
-    panel:SetPoint("TOPLEFT", frame, "TOPRIGHT", 70, -30)
-    panel:SetBackdrop({
-        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-        edgeSize = 14,
-        insets = { left = 3, right = 3, top = 3, bottom = 3 },
-    })
-    panel:SetBackdropColor(0, 0, 0, 0.85)
-    panel:SetFrameStrata(frame:GetFrameStrata())
-
-    panel.title = NewText(panel, "GameFontNormal")
-    panel.title:SetPoint("TOPLEFT", 10, -10)
-    panel.title:SetWidth(PANEL_WIDTH - 20)
-    panel.add = NewButton("Add selected", 100)
-    panel.add:SetPoint("TOPLEFT", 10, -30)
-    panel.add:SetScript("OnClick", function()
-        if selectedRecipe then AddToList(selectedRecipe, CraftCount()) end
-    end)
-    EspiUtils.SetTooltip(panel.add, function()
-        return "Add selected", "Adds the selected recipe to the craft list at the Create box count, or adds that many more if it's already listed."
-    end)
-    panel.clear = NewButton("Clear", 60)
-    panel.clear:SetPoint("LEFT", panel.add, "RIGHT", 6, 0)
-    panel.clear:SetScript("OnClick", ClearList)
-    EspiUtils.SetTooltip(panel.clear, function() return "Clear", "Empties the craft list." end)
-    panel.columns = CreateFrame("Frame", nil, panel)
-    panel.columns:SetAllPoints()
-    local previous
-    for _, label in ipairs({ "Need", "Have", "Short" }) do
-        local fs = NewText(panel.columns, nil, "RIGHT")
-        fs:SetWidth(40)
-        if previous then
-            fs:SetPoint("LEFT", previous, "RIGHT", 6, 0)
-        else
-            fs:SetPoint("TOPLEFT", 188, LIST_TOP)
-            panel.firstColumn = fs -- moved below the craft list on render
-        end
-        fs:SetText("|cffffd100" .. label .. "|r")
-        previous = fs
-    end
-    panel.empty = NewText(panel) -- text and position set on render
-    panel.empty:SetWidth(PANEL_WIDTH - 20)
-    panel:SetScript("OnUpdate", function(self, elapsed)
-        self.elapsed = (self.elapsed or 0) + elapsed
-        if self.elapsed < 0.25 then return end
-        self.elapsed = 0
-        -- The Create box only matters while the list is empty.
-        if #craftList == 0 and CraftCount() ~= lastCount then ScheduleRefresh() end
-    end)
-    panel:SetScript("OnShow", ScheduleRefresh)
-
-    toggle = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    toggle:SetSize(64, 20)
-    toggle:SetPoint("TOPLEFT", frame, "TOPRIGHT", 70, -6)
-    toggle:SetScript("OnClick", function() SetPanelShown(not db.showPanel) end)
-    EspiUtils.SetTooltip(toggle, function()
-        return "Raw materials", "Shows the raw materials for the selected recipe and the number in the Create box, or for everything on your craft list."
-    end)
-
-    hooksecurefunc(form, "Init", function(_, recipeInfo)
-        selectedRecipe = recipeInfo and recipeInfo.recipeID or nil
-        ScheduleRefresh()
-    end)
-    local box = page.CreateMultipleInputBox
-    if box and box.SetValue then hooksecurefunc(box, "SetValue", ScheduleRefresh) end
-
+    view = Panel.Attach(form, model)
     UpdateShown()
-    ScheduleRefresh()
+    OnChanged()
 end
 
 local events = CreateFrame("Frame")
@@ -513,7 +278,7 @@ events:SetScript("OnEvent", function(_, event)
     if event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_LIST_UPDATE" then
         ScheduleIndex()
     end
-    ScheduleRefresh()
+    OnChanged()
 end)
 
 local function Register()
@@ -525,13 +290,20 @@ end
 
 local function SetEnabled(on)
     db.enabled = on and true or false
-    if db.enabled and supported then Register() else events:UnregisterAllEvents() end
+    if db.enabled and supported then
+        Register()
+        -- The window may have listed its recipes while the module was off.
+        if ProfessionsFrame and ProfessionsFrame:IsShown() then ScheduleIndex() end
+    else
+        events:UnregisterAllEvents()
+    end
     UpdateShown()
-    ScheduleRefresh()
+    OnChanged()
 end
 
-function EspiUtils.InitializeMaterials(settings)
-    db = EspiUtils.SubTable(settings, "materials")
+-- store: EspiUtilsDB.materials.
+function EspiUtils.InitializeMaterials(store)
+    db = store
     EspiUtils.ApplyDefaults(db, DEFAULTS, { typed = true })
     recipes = EspiUtils.SubTable(db, "recipes")
     db.list = Core.SanitizeList(EspiUtils.SubTable(db, "list"))
@@ -550,7 +322,7 @@ EspiUtils.Materials = {
     Set = function(key, on)
         if key == "showPanel" then return SetPanelShown(on) end
         db[key] = on and true or false
-        ScheduleRefresh()
+        OnChanged()
     end,
     ResetDefaults = function()
         EspiUtils.ApplyDefaults(db, DEFAULTS, { overwrite = true })
@@ -571,18 +343,18 @@ end
 
 -- Prints the breakdown of entries, or missing when none of it can be read.
 local function PrintBreakdown(entries, missing)
-    local result = Compute(entries)
+    local result = Breakdown(entries)
     if not result then
         Print(missing)
         return
     end
-    Print(BreakdownTitle(result, entries) .. ":")
+    Print(result.title .. ":")
     for _, item in ipairs(result.raw) do
         Print(("  %s: need %d, have %d%s"):format(item.name, item.need, item.have,
             item.short > 0 and (", short " .. item.short) or ""))
     end
-    for _, text in ipairs(CraftLines(result)) do Print("  " .. text) end
-    if result.varies then Print("  " .. VARIES_NOTE) end
+    for _, text in ipairs(result.lines) do Print("  " .. text) end
+    if result.note then Print("  " .. result.note) end
 end
 
 -- A whole number >= 1 from text, or nil.
@@ -591,7 +363,8 @@ local function ParseCount(text)
     return n and Core.ClampCount(n) or nil
 end
 
-local USAGE = "/espiutils mats [count | add [count] | list | clear | on | off | status | panel] - raw materials of the selected recipe or the craft list"
+local USAGE = "[count | add [count] | list | clear | on | off | status | panel]"
+EspiUtils.Materials.Usage = USAGE
 
 -- action is already lowercased by the /espiutils dispatcher; value is the text after it.
 function EspiUtils.HandleMaterialsCommand(action, value)
@@ -617,10 +390,12 @@ function EspiUtils.HandleMaterialsCommand(action, value)
         SetPanelShown(not db.showPanel)
     elseif action == "add" then
         if not SelectedReady() then return end
-        local count = ParseCount(value) or CraftCount()
+        local count = ParseCount(value) or Panel.CraftCount()
         local entry = AddToList(selectedRecipe, count)
-        Print(("added %d x %s (now %d)."):format(count, EntryName(entry), entry.count))
+        Print(("added %d x %s (now %d)."):format(count, Core.EntryName(entry, RecipeName), entry.count))
     elseif action == "clear" then
+        -- First, or a focused count box would write its text over an entry added next.
+        if view then view.CommitFocusedBox() end
         ClearList()
         Print("craft list cleared.")
     elseif action == "list" then
@@ -631,8 +406,8 @@ function EspiUtils.HandleMaterialsCommand(action, value)
         end
     elseif action == "" or tonumber(action) then
         if not SelectedReady() then return end
-        PrintBreakdown(Preview(ParseCount(action) or CraftCount()), "no reagents found for the selected recipe.")
+        PrintBreakdown(Preview(ParseCount(action) or Panel.CraftCount()), "no reagents found for the selected recipe.")
     else
-        Print(USAGE)
+        Print("/espiutils mats " .. USAGE .. " - raw materials of the selected recipe or the craft list")
     end
 end

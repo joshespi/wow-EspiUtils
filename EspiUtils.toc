@@ -15,18 +15,26 @@
 
 Util.lua
 Core.lua
+Widgets.lua
 Reminder.lua
 Banner.lua
 Food.lua
 TimedReminders.lua
 ClassBuffs.lua
+BagPlan.lua
+BagRulesCore.lua
+BagSort.lua
 BagRules.lua
 KeepBagsOpen.lua
 QuestSort.lua
 MaterialsCore.lua
+MaterialsPanel.lua
 Materials.lua
 Bewsh.lua
 MouseoverMacros.lua
+OptionsKit.lua
+OptionsBags.lua
+OptionsMouseover.lua
 Options.lua
 MinimapButton.lua
 EspiUtils.lua

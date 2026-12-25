@@ -99,9 +99,8 @@ EspiUtils.MinimapButton = {
     end,
 }
 
--- account: EspiUtilsAccountDB; the button's settings live in account.minimap.
-function EspiUtils.InitMinimapButton(account)
-    local store = EspiUtils.SubTable(account, "minimap")
+-- store: EspiUtilsAccountDB.minimap.
+function EspiUtils.InitMinimapButton(store)
     -- A value of the wrong type falls back to its default.
     EspiUtils.ApplyDefaults(store, DEFAULTS, { typed = true })
     settings = store

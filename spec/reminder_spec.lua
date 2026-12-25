@@ -3,7 +3,8 @@
 
 local helpers = require("helpers")
 
-local GLOBALS = { "C_Timer", "IsResting", "IsPlayerInWorld", "PlaySound", "SOUNDKIT" }
+local GLOBALS = { "C_Timer", "IsResting", "IsPlayerInWorld", "PlaySound", "SOUNDKIT",
+    "C_Spell", "C_UnitAuras" }
 
 describe("Reminder", function()
     local restore, addon, w, timer
@@ -243,6 +244,54 @@ describe("Reminder", function()
             api.ResetDefaults()
             assert.same(DEFAULTS, settings)
             assert.equals(1, #w.pushes)
+        end)
+    end)
+
+    describe("setup", function()
+        local api, calls, frame
+
+        before_each(function()
+            calls = {}
+            api = NewAPI({ track = function() calls[#calls + 1] = "track" end,
+                evaluate = function() calls[#calls + 1] = "evaluate" end })
+            frame = { RegisterEvent = function(_, event) calls[#calls + 1] = event end }
+            _G.C_Spell = { GetSpellName = function() end }
+            _G.C_UnitAuras = { GetAuraDataBySpellName = function() end }
+        end)
+
+        it("loads the settings under its key, replacing a bad lead", function()
+            for _, lead in ipairs({ -1, 1.5, 601, "5" }) do
+                local store = { rebuff = { enabled = false, lead = lead } }
+                local settings, supported = api.Load(store.rebuff)
+                assert.equals(store.rebuff, settings)
+                assert.same({ enabled = false, hideResting = true, lead = 120 }, settings)
+                assert.is_true(supported)
+            end
+            assert.equals(600, (api.Load({ lead = 600 })).lead)
+        end)
+
+        it("still loads the settings when an aura API is missing", function()
+            for _, name in ipairs({ "C_Spell", "C_UnitAuras" }) do
+                local was = _G[name]
+                for _, value in ipairs({ false, {} }) do
+                    _G[name] = value or nil
+                    local settings, supported = api.Load({})
+                    assert.same(DEFAULTS, settings)
+                    assert.is_false(supported)
+                end
+                _G[name] = was
+            end
+        end)
+
+        it("tracks, registers the events in order, then updates", function()
+            api.Start(frame, { "B", "A" }, function() calls[#calls + 1] = "registered" end)
+            assert.same({ "track", "B", "A", "registered", "track", "evaluate" }, calls)
+        end)
+
+        it("does not update before the player is in the world", function()
+            w.inWorld = false
+            api.Start(frame, { "A" })
+            assert.same({ "track", "A" }, calls)
         end)
     end)
 

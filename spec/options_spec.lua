@@ -1,7 +1,42 @@
--- Unit specs for opening the settings window in Options.lua, run with: busted spec/options_spec.lua
--- The pages themselves are checked in game.
+-- Unit specs for the settings window (Options.lua and the Options*.lua files it uses), run with: busted spec/options_spec.lua
+-- How the pages look is checked in game.
 
 local helpers = require("helpers")
+
+-- The widget methods the settings pages need on top of helpers.FakeUI.
+local function PageUI()
+    local ui = helpers.FakeUI()
+    local New = ui.New
+    local function Noop() end
+    function ui.New(...)
+        local w = New(...)
+        for _, name in ipairs({ "SetScrollChild", "SetHitRectInsets", "SetFontObject", "HighlightText",
+            "SetCursorPosition", "SetColorTexture", "SetHighlightTexture", "SetAlpha", "SetTextColor" }) do
+            w[name] = Noop
+        end
+        function w:HookScript(event, handler) self.scripts[event] = handler end
+        function w:GetStringHeight() return 14 end
+        function w:GetStringWidth() return 10 end
+        function w:SetChecked(on) self.checked = on and true or false end
+        function w:GetChecked() return self.checked end
+        function w:GetParent() return self.parent end
+        -- A spec places a widget by setting these.
+        function w:GetTop() return self.top end
+        function w:GetBottom() return self.bottom end
+        function w:GetLeft() return self.left end
+        function w:GetRight() return self.right end
+        function w:GetVerticalScroll() return 0 end
+        return w
+    end
+    return ui
+end
+
+-- Loads the settings files into addon, in TOC order.
+local function LoadOptions(addon)
+    for _, file in ipairs({ "OptionsKit.lua", "OptionsBags.lua", "OptionsMouseover.lua", "Options.lua" }) do
+        assert(loadfile(file))("EspiUtils", addon)
+    end
+end
 
 describe("OpenOptions", function()
     local restore, addon, off
@@ -16,7 +51,7 @@ describe("OpenOptions", function()
             ready = {},
             PrintModuleOff = function(key) off[#off + 1] = key end,
         })
-        assert(loadfile("Options.lua"))("EspiUtils", addon)
+        LoadOptions(addon)
     end)
     after_each(function() restore() end)
 
@@ -26,5 +61,402 @@ describe("OpenOptions", function()
         addon.OpenOptions("food")
         assert.same({ "options", "options" }, off)
         assert.same({}, addon.messages)
+    end)
+end)
+
+describe("settings pages", function()
+    local restore, addon, ui, pages, opened, inCombat
+
+    before_each(function()
+        restore = helpers.SaveGlobals({ "CreateFrame", "InCombatLockdown", "Settings", "GetCursorPosition", "geterrorhandler",
+            "strtrim", "UIParent", "UISpecialFrames" })
+        _G.geterrorhandler = function() return error end
+        ui, pages, opened, inCombat = PageUI(), {}, {}, false
+        _G.CreateFrame = ui.CreateFrame
+        _G.InCombatLockdown = function() return inCombat end
+        -- Keeps each registered page by title; a category's ID is that title.
+        local function Category(page, title)
+            pages[title] = page
+            return { GetID = function() return title end }
+        end
+        _G.Settings = {
+            RegisterCanvasLayoutCategory = Category,
+            RegisterCanvasLayoutSubcategory = function(_, page, title) return Category(page, title) end,
+            RegisterAddOnCategory = function() end,
+            OpenToCategory = function(id) opened[#opened + 1] = id end,
+        }
+        addon = helpers.FakeAddon({
+            ready = { options = true },
+            ModuleOffText = function(key) return key .. " didn't start" end,
+        })
+        assert(loadfile("BagPlan.lua"))("EspiUtils", addon)
+        LoadOptions(addon)
+    end)
+    after_each(function() restore() end)
+
+    -- A Food module that records resets and rejects a lead outside its range.
+    local function FakeFood()
+        local food = { MAX_LEAD = 600, resets = 0, settings = { enabled = false, hideResting = false, lead = 60 } }
+        function food.GetSettings() return food.settings end
+        function food.SetEnabled(on) food.settings.enabled = on end
+        function food.SetHideResting(on) food.settings.hideResting = on end
+        function food.SetLead(value)
+            if value < 0 or value > food.MAX_LEAD then return false end
+            food.settings.lead = value
+        end
+        function food.Preview() return true end
+        function food.ResetDefaults()
+            food.resets = food.resets + 1
+            food.settings = { enabled = true, hideResting = true, lead = 300 }
+        end
+        addon.Food = food
+        addon.ready.food = true
+        return food
+    end
+
+    it("shows only the reason on the page of a module that is off", function()
+        addon.InitializeOptions()
+        local before = #ui.created
+        pages["Food Reminder"]:Fire("OnShow")
+
+        local texts = {}
+        for i = before + 1, #ui.created do
+            local w = ui.created[i]
+            assert.is_not.equal("CheckButton", w.kind)
+            assert.is_not.equal("Button", w.kind)
+            assert.is_not.equal("EditBox", w.kind)
+            if w.kind == "FontString" then texts[#texts + 1] = w.text end
+        end
+        assert.same({ "Food Reminder", "|cffff6060Off:|r food didn't start" }, texts)
+    end)
+
+    it("builds a page that was never shown before resetting it from Defaults", function()
+        local food = FakeFood()
+        addon.InitializeOptions()
+        assert.same({}, ui.Find({ kind = "EditBox" }))
+
+        pages["Food Reminder"].OnDefault()
+
+        assert.equal(1, food.resets)
+        local boxes = ui.Find({ kind = "EditBox" })
+        assert.equal(1, #boxes)
+        assert.equal("300", boxes[1]:GetText())
+        for _, check in ipairs(ui.Find({ kind = "CheckButton" })) do
+            assert.is_true(check:GetChecked())
+        end
+    end)
+
+    it("restores the saved value after an out-of-range number", function()
+        local food = FakeFood()
+        addon.InitializeOptions()
+        pages["Food Reminder"]:Fire("OnShow")
+        local box = ui.Find({ kind = "EditBox" })[1]
+
+        box:SetFocus()
+        box:SetText("999")
+        box:Fire("OnEnterPressed")
+
+        assert.equal(60, food.settings.lead)
+        assert.equal("60", box:GetText())
+        assert.same({ "Expiry warning (seconds, 0 = missing only): Whole number from 0 to 600." }, addon.messages)
+    end)
+
+    it("refuses to open in combat", function()
+        addon.InitializeOptions()
+        inCombat = true
+        addon.OpenOptions("food")
+        assert.same({}, opened)
+        assert.same({ "Settings can't be opened in combat." }, addon.messages)
+    end)
+
+    it("opens the main page for an unknown key or none", function()
+        addon.InitializeOptions()
+        addon.OpenOptions("food")
+        addon.OpenOptions("nosuchpage")
+        addon.OpenOptions()
+        assert.same({ "Food Reminder", "Espi Utils", "Espi Utils" }, opened)
+    end)
+
+    it("refreshes the rest of a page when one control fails", function()
+        local errors = 0
+        _G.geterrorhandler = function() return function() errors = errors + 1 end end
+        addon.Food = FakeFood()
+        addon.ready.food = true
+        addon.InitializeOptions()
+        local page = pages["Food Reminder"]
+        page:Fire("OnShow")
+        local ran = false
+        page.refreshers[#page.refreshers + 1] = function() error("broke") end
+        page.refreshers[#page.refreshers + 1] = function() ran = true end
+        addon.RefreshOptions()
+        assert.equal(1, errors)
+        assert.is_true(ran)
+    end)
+
+    it("moves a dragged Bag Rules group to the side it is dropped on", function()
+        local moves, cursorY = {}, 0
+        local order = { top = { 1, 2 }, bottom = {} }
+        addon.Bags = {
+            Sides = { "top", "bottom" },
+            Sections = { { name = "Food" }, { name = "Gear" } },
+            GetSettings = function() return { order = order } end,
+            MoveSection = function(...) moves[#moves + 1] = { ... } end,
+            Sort = function() end,
+            Preview = function() end,
+            ResetDefaults = function() end,
+        }
+        addon.ready.bags = true
+        _G.GetCursorPosition = function() return 100, cursorY end
+        addon.InitializeOptions()
+        pages["Bag Rules"]:Fire("OnShow")
+
+        local rows = {}
+        for _, w in ipairs(ui.created) do
+            if w.section then rows[w.section] = w end
+        end
+        local list = rows[1]:GetParent()
+        local scroll = list:GetParent():GetParent()
+        list.top, list.bottom, list.left, list.right = 500, 0, 0, 330
+        scroll.top, scroll.bottom = 600, -100
+
+        cursorY = 390 -- 110 below the list's top, on the empty bottom side
+        rows[1]:Fire("OnDragStart")
+        rows[1]:Fire("OnDragStop")
+        assert.same({ { 1, "bottom", 1 } }, moves)
+    end)
+
+    it("redraws the Bag Rules list after each drag between Top and Bottom", function()
+        local order, cursorY = { top = { 1, 2 }, bottom = {} }, 0
+        addon.Bags = {
+            Sides = { "top", "bottom" },
+            Sections = { { name = "Food" }, { name = "Gear" } },
+            GetSettings = function() return { order = order } end,
+            MoveSection = function(section, side, index)
+                for _, list in pairs(order) do
+                    for i = #list, 1, -1 do
+                        if list[i] == section then table.remove(list, i) end
+                    end
+                end
+                table.insert(order[side], index, section)
+            end,
+        }
+        addon.ready.bags = true
+        _G.GetCursorPosition = function() return 100, cursorY end
+        addon.InitializeOptions()
+        pages["Bag Rules"]:Fire("OnShow")
+
+        local rows = {}
+        for _, w in ipairs(ui.created) do
+            if w.section then rows[w.section] = w end
+        end
+        local list = rows[1]:GetParent()
+        local scroll = list:GetParent():GetParent()
+        list.top, list.bottom, list.left, list.right = 500, 0, 0, 330
+        scroll.top, scroll.bottom = 600, -100
+        local empty = ui.Find({ text = "Drop a group here" })
+        local function Drag(section, offset)
+            cursorY = list.top - offset
+            rows[section]:Fire("OnDragStart")
+            assert.is_function(list.scripts.OnUpdate)
+            rows[section]:Fire("OnDragStop")
+            assert.is_nil(list.scripts.OnUpdate)
+        end
+        local function Offsets() return { -rows[1].points[1][3], -rows[2].points[1][3] } end
+
+        assert.same({ 24, 47 }, Offsets())
+        assert.is_false(empty[1]:IsShown())
+        assert.is_true(empty[2]:IsShown())
+
+        Drag(1, 110)
+        assert.same({ top = { 2 }, bottom = { 1 } }, order)
+        assert.same({ 76, 24 }, Offsets())
+        assert.is_false(empty[2]:IsShown())
+
+        Drag(1, 26)
+        assert.same({ top = { 1, 2 }, bottom = {} }, order)
+        assert.same({ 24, 47 }, Offsets())
+        assert.is_true(empty[2]:IsShown())
+
+        Drag(1, 550) -- below the list: not a drop
+        assert.same({ top = { 1, 2 }, bottom = {} }, order)
+    end)
+
+    describe("Mouseover Macros", function()
+        local spells
+
+        before_each(function()
+            _G.strtrim = helpers.Strtrim
+            spells = {}
+            local function Find(name)
+                for i, e in ipairs(spells) do
+                    if e.name == name then return i end
+                end
+            end
+            addon.Mouseover = {
+                LABEL = { help = "friendly", harm = "hostile" },
+                GetList = function() return spells end,
+                GetSpellbook = function()
+                    return { { name = "Heal", lower = "heal" }, { name = "Smite", lower = "smite" } }
+                end,
+                Has = function(name) return Find(name) ~= nil end,
+                Add = function(cmd, name)
+                    if name == "Nonsense" then return false end
+                    spells[#spells + 1] = { name = name, kind = cmd == "harm" and "harm" or "help" }
+                    return true
+                end,
+                SetKind = function(name, kind) spells[Find(name)].kind = kind end,
+                Remove = function(name) table.remove(spells, Find(name)) end,
+            }
+            addon.ready.mouseover = true
+            addon.InitializeOptions()
+            pages["Mouseover Macros"]:Fire("OnShow")
+        end)
+
+        local function Click(text, n) ui.Find({ kind = "Button", text = text })[n or 1]:Fire("OnClick") end
+
+        -- "<kind button> <spell>" for each shown row of the list.
+        local function Rows()
+            local shown = {}
+            for _, remove in ipairs(ui.Find({ kind = "Button", text = "X" })) do
+                local row = remove:GetParent()
+                if row:IsShown() then shown[#shown + 1] = row.kind:GetText() .. " " .. row.label:GetText() end
+            end
+            return shown
+        end
+
+        it("adds, switches and removes spells", function()
+            local box = ui.Find({ kind = "EditBox" })[1]
+            local empty = ui.Find({ text = "No spells yet. Add one above." })[1]
+            assert.is_true(empty:IsShown())
+
+            box:SetText(" Heal ")
+            box:Fire("OnEnterPressed")
+            box:SetText("Smite")
+            Click("Add hostile")
+            assert.same({ "Friendly Heal", "Hostile Smite" }, Rows())
+            assert.equal("", box:GetText())
+            assert.is_false(empty:IsShown())
+
+            box:SetText("Nonsense")
+            Click("Add friendly")
+            assert.equal("Nonsense", box:GetText()) -- kept to correct
+
+            local remove = ui.Find({ kind = "Button", text = "X" })
+            remove[1]:GetParent().kind:Fire("OnClick")
+            assert.same({ "Hostile Heal", "Hostile Smite" }, Rows())
+            remove[1]:GetParent().kind:Fire("OnClick")
+            assert.same({ "Friendly Heal", "Hostile Smite" }, Rows())
+
+            remove[1]:Fire("OnClick")
+            assert.same({ "Hostile Smite" }, Rows())
+            remove[1]:Fire("OnClick")
+            assert.same({}, Rows())
+            assert.is_true(empty:IsShown())
+        end)
+
+        it("adds spells from the picker and closes it with the page", function()
+            _G.UISpecialFrames = {}
+            _G.CreateFrame = function(...)
+                local w = ui.CreateFrame(...)
+                if w.template == "BasicFrameTemplateWithInset" then w.TitleText = w:CreateFontString() end
+                return w
+            end
+            Click("Pick spells")
+            local picker = ui.Find({ template = "BasicFrameTemplateWithInset" })[1]
+            assert.is_true(picker:IsShown())
+            assert.same({ "EspiUtilsSpellPicker" }, _G.UISpecialFrames)
+
+            ui.Find({ kind = "Button", text = "Hostile" })[2]:Fire("OnClick")
+            assert.same({ "Hostile Smite" }, Rows())
+
+            local search = ui.Find({ kind = "EditBox", parent = picker })[1]
+            search:SetText("HEA")
+            search:Fire("OnTextChanged")
+            ui.Find({ kind = "Button", text = "Friendly" })[1]:Fire("OnClick")
+            assert.same({ "Hostile Smite", "Friendly Heal" }, Rows())
+
+            -- The page's content, not the page, carries the hook.
+            ui.Find({ kind = "Button", text = "Pick spells" })[1]:GetParent():Fire("OnHide")
+            assert.is_false(picker:IsShown())
+        end)
+    end)
+end)
+
+describe("a settings file that failed to load", function()
+    local restore, addon, ui
+
+    before_each(function()
+        restore = helpers.SaveGlobals({ "CreateFrame", "Settings", "geterrorhandler" })
+        _G.geterrorhandler = function() return error end
+        ui = PageUI()
+        _G.CreateFrame = ui.CreateFrame
+        _G.Settings = nil
+        addon = helpers.FakeAddon({
+            ready = { options = true },
+            ModuleOffText = function(key) return key .. " didn't start" end,
+        })
+    end)
+    after_each(function() restore() end)
+
+    it("fails the settings window's own init, not the load, without OptionsKit.lua", function()
+        assert(loadfile("Options.lua"))("EspiUtils", addon)
+        assert.has_error(addon.InitializeOptions, "OptionsKit.lua didn't load")
+        addon.RefreshOptions() -- every command ends with this
+    end)
+
+    it("keeps the other pages without the Bag Rules and Mouseover Macros files", function()
+        assert(loadfile("OptionsKit.lua"))("EspiUtils", addon)
+        assert(loadfile("Options.lua"))("EspiUtils", addon)
+        addon.InitializeOptions()
+        ui.Find({ name = "Food Reminder" })[1]:Fire("OnShow")
+        assert.equal(1, #ui.Find({ text = "|cffff6060Off:|r food didn't start" }))
+    end)
+end)
+
+describe("BagDropPosition", function()
+    local restore, addon
+    local sides = { "top", "bottom" }
+    -- Rows of 20 under a header of 24, with 6 between the groups.
+    local sizes = { row = 20, header = 24, gap = 6 }
+
+    before_each(function()
+        restore = helpers.SaveGlobals({ "CreateFrame" })
+        _G.CreateFrame = helpers.FakeUI().CreateFrame
+        addon = helpers.FakeAddon()
+        assert(loadfile("BagPlan.lua"))("EspiUtils", addon)
+    end)
+    after_each(function() restore() end)
+
+    local function Drop(offset, dragged, order, groups)
+        return { addon.BagPlan.BagDropPosition(offset, dragged, sides, order, groups, sizes) }
+    end
+
+    it("takes a drop on an empty side", function()
+        -- top: header, rows 1 and 2. bottom: header and the empty row.
+        local order = { top = { 1, 2 }, bottom = {} }
+        local groups = { top = { start = 0, finish = 64 }, bottom = { start = 70, finish = 114 } }
+        assert.same({ "bottom", 1, 94 }, Drop(72, 1, order, groups))
+        assert.same({ "bottom", 1, 94 }, Drop(500, 1, order, groups))
+
+        order = { top = {}, bottom = { 1, 2 } }
+        groups = { top = { start = 0, finish = 44 }, bottom = { start = 50, finish = 114 } }
+        assert.same({ "top", 1, 24 }, Drop(10, 1, order, groups))
+    end)
+
+    it("gives the gap between groups to the end of the group above", function()
+        local order = { top = { 1, 2 }, bottom = { 3 } }
+        local groups = { top = { start = 0, finish = 64 }, bottom = { start = 70, finish = 114 } }
+        assert.same({ "top", 3, 64 }, Drop(67, 3, order, groups))
+        assert.same({ "top", 3, 64 }, Drop(70, 3, order, groups))
+        assert.same({ "bottom", 1, 94 }, Drop(71, 2, order, groups))
+    end)
+
+    it("leaves the dragged section out of the index when dropping below itself", function()
+        -- Rows at 24, 44 and 64; section 1 is dragged.
+        local order = { top = { 1, 2, 3 }, bottom = {} }
+        local groups = { top = { start = 0, finish = 84 }, bottom = { start = 90, finish = 134 } }
+        assert.same({ "top", 1, 44 }, Drop(46, 1, order, groups)) -- where it already is
+        assert.same({ "top", 2, 64 }, Drop(58, 1, order, groups))
+        assert.same({ "top", 3, 84 }, Drop(80, 1, order, groups))
     end)
 end)

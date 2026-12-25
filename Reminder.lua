@@ -49,7 +49,8 @@ end
 -- o.canPreview(): optional extra gate for the preview.
 -- o.previewNote: optional text added to the "preview available" message.
 -- Returns the settings API used by the slash command and the options screen, plus
--- Update, Hide, RequestUpdate (debounced Update) and OnRestrictionChanged for the module's events.
+-- Update, Hide, RequestUpdate (debounced Update) and OnRestrictionChanged for the module's events,
+-- and Load and Start for its setup at login.
 function EspiUtils.NewBuffReminderAPI(o)
     local api = { MAX_LEAD = o.maxLead, GetSettings = o.settings }
     o.api = api
@@ -120,6 +121,27 @@ function EspiUtils.NewBuffReminderAPI(o)
         end
     end)
 
+    -- settings: this reminder's saved table (EspiUtilsDB.food or .rebuff). Returns it, and whether
+    -- the client has the APIs that read auras; without them it can never work.
+    -- SavedVariables can be hand-edited or corrupt: fall back to defaults.
+    function api.Load(settings)
+        EspiUtils.ApplyDefaults(settings, o.defaults, { valid = {
+            lead = function(v) return EspiUtils.IsWholeInRange(v, 0, o.maxLead) end,
+        } })
+        local supported = C_Spell and C_Spell.GetSpellName and C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName
+        return settings, supported and true or false
+    end
+
+    -- Call once o.ready() is true: starts aura tracking, registers the module's events on its
+    -- frame in the order listed (skipping any this client doesn't have), runs registered() (optional), then updates for the first time.
+    -- PLAYER_ENTERING_WORLD and the other visibility events arrive through the banner's listener.
+    function api.Start(frame, events, registered)
+        o.track()
+        for _, event in ipairs(events) do pcall(frame.RegisterEvent, frame, event) end
+        if registered then registered() end
+        if IsPlayerInWorld() then api.Update() end
+    end
+
     function api.SetEnabled(enabled)
         o.settings().enabled = enabled and true or false
         api.Update()
@@ -181,7 +203,7 @@ end
 -- NewBuffReminderAPI), plus o.statusExtra() (optional text appended to the status line).
 function EspiUtils.HandleBuffReminderCommand(o, action, value)
     local api = o.api
-    o.slash = o.slash or {
+    EspiUtils.HandleReminderCommand({
         label = o.label, command = o.command,
         enabled = function() return api.GetSettings().enabled end,
         setEnabled = api.SetEnabled,
@@ -197,6 +219,5 @@ function EspiUtils.HandleBuffReminderCommand(o, action, value)
             return seconds == 0 and "Missing-buff reminders only." or ("Expiry warning set to %d seconds."):format(seconds)
         end,
         valueError = ("Enter a whole number from 0 to %d. Use 0 for missing-buff reminders only."):format(o.maxLead),
-    }
-    EspiUtils.HandleReminderCommand(o.slash, action, value)
+    }, action, value)
 end
