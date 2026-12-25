@@ -72,6 +72,7 @@ local function CancelInterval(reminder)
         reminder.intervalTimer:Cancel()
         reminder.intervalTimer = nil
     end
+    reminder.dueAt = nil
 end
 
 -- Pushes the reminder; the banner holds it while alerts are blocked (AFK, combat,
@@ -92,7 +93,9 @@ local function Shown(reminder)
 end
 
 -- Pushes the next reminder back by at least SNOOZE_MINUTES (staggering may add more).
+-- The saved clock is moved too, so a login in between keeps the snooze.
 local function Snooze(reminder)
+    reminder.settings.lastShown = GetServerTime() + (SNOOZE_MINUTES - reminder.settings.minutes) * 60
     CancelInterval(reminder)
     Schedule(reminder, SNOOZE_MINUTES * 60)
 end
@@ -100,7 +103,6 @@ end
 -- resume keeps the saved clock (login); otherwise the interval starts over.
 local function Restart(reminder, resume)
     CancelInterval(reminder)
-    reminder.dueAt = nil
     if reminder.settings.enabled then
         local delay
         local last = reminder.settings.lastShown
@@ -119,8 +121,8 @@ local function Defaults(definition)
     return { enabled = true, minutes = definition.minutes }
 end
 
-function EspiUtils.InitializeTimedReminders(settings)
-    local store = EspiUtils.SubTable(settings, "timedReminders")
+-- store: EspiUtilsDB.timedReminders.
+function EspiUtils.InitializeTimedReminders(store)
     for _, definition in ipairs(definitions) do
         local saved = EspiUtils.SubTable(store, definition.command)
         EspiUtils.ApplyDefaults(saved, Defaults(definition), { valid = { minutes = ValidMinutes } })
@@ -189,14 +191,14 @@ function Timed.Test(command)
     local reminder = reminders[command]
     -- A preview shows even while AFK or in an instance, and leaves the interval alone.
     local alert = CopyTable(reminder.alert)
-    alert.onShow = nil
+    alert.onShow, alert.onRightClick = nil, nil
     return EspiUtils.Banner.Preview(alert)
 end
 
 function EspiUtils.HandleTimedReminderCommand(command, action, value)
     local reminder = reminders[command]
     local saved, label = reminder.settings, reminder.definition.label
-    reminder.slash = reminder.slash or {
+    EspiUtils.HandleReminderCommand({
         label = label, command = command,
         enabled = function() return saved.enabled end,
         setEnabled = function(on) Timed.SetEnabled(command, on) end,
@@ -206,6 +208,5 @@ function EspiUtils.HandleTimedReminderCommand(command, action, value)
         setValue = function(minutes) return Timed.SetMinutes(command, minutes) end,
         valueSet = function(minutes) return ("%s interval set to %d min."):format(label, minutes) end,
         valueError = ("Enter a whole number from 1 to %d minutes."):format(MAX_MINUTES),
-    }
-    EspiUtils.HandleReminderCommand(reminder.slash, action, value)
+    }, action, value)
 end

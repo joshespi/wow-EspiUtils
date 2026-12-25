@@ -6,12 +6,12 @@ local helpers = require("helpers")
 
 local GLOBALS = {
     "C_Timer", "GetTime", "CreateFrame", "UIParent", "InCombatLockdown", "UnitIsDeadOrGhost",
-    "IsMounted", "IsInInstance", "UnitIsAFK", "geterrorhandler", "wipe",
+    "IsMounted", "IsInInstance", "UnitIsAFK", "geterrorhandler", "wipe", "GameTooltip",
 }
 
 describe("Banner", function()
     local restore, clock, ui, addon, Banner, frame, title, detail, events
-    local state, general, sounds
+    local state, general, sounds, tooltipOwner
 
     before_each(function()
         restore = helpers.SaveGlobals(GLOBALS)
@@ -30,11 +30,24 @@ describe("Banner", function()
         _G.UnitIsAFK = function() return state.afk end
         _G.geterrorhandler = function() return error end
         _G.wipe = helpers.Wipe
+        tooltipOwner = nil
+        _G.GameTooltip = {
+            IsOwned = function(_, owner) return tooltipOwner == owner end,
+            Hide = function() tooltipOwner = nil end,
+        }
 
         addon = helpers.FakeAddon({ General = {
             GetSettings = function() return general end,
             PlaySound = function() sounds = sounds + 1 end,
         } })
+        -- Record the text layout calls the shared fakes ignore.
+        local New = ui.New
+        ui.New = function(...)
+            local w = New(...)
+            w.SetJustifyH = function(self, justify) self.justifyH = justify end
+            w.SetWordWrap = function(self, wrap) self.wordWrap = wrap end
+            return w
+        end
         _G.CreateFrame = ui.CreateFrame
         _G.UIParent = ui.New("Frame")
         assert(loadfile("Banner.lua"))("EspiUtils", addon)
@@ -487,6 +500,230 @@ describe("Banner", function()
         it("replaces a saved value that is not a table", function()
             assert.same({}, Init("junk"))
             assert.same(Default(), Point())
+        end)
+    end)
+
+    it("keeps long detail text on one line inside the frame", function()
+        assert.same({
+            { "BOTTOMLEFT", ui.Find({ kind = "Texture", parent = frame })[1], "BOTTOMRIGHT", 10, 0 },
+            { "BOTTOMRIGHT", frame, "BOTTOMRIGHT", -10, 10 },
+        }, detail.points)
+        assert.equal("LEFT", detail.justifyH)
+        assert.is_false(detail.wordWrap)
+    end)
+
+    describe("move mode", function()
+        local function Move()
+            local unlocked = Banner.ToggleMove()
+            clock.Advance(0)
+            return unlocked
+        end
+        local function Click(button)
+            frame:Fire("OnMouseUp", button)
+            clock.Advance(0)
+        end
+
+        it("unlocks to the move hint and locks on a second toggle", function()
+            assert.is_true(Move())
+            assert.equal("Alerts", Shown())
+            assert.equal("Drag to move. Scroll to resize.", detail.text)
+            assert.is_true(frame:IsMouseEnabled())
+            assert.is_true(frame.mouseWheel)
+            assert.is_false(Move())
+            assert.is_nil(Shown())
+            assert.is_false(frame.mouseWheel)
+        end)
+
+        it("locks on right-click only", function()
+            Move()
+            Click("LeftButton")
+            assert.equal("Alerts", Shown())
+            Click("RightButton")
+            assert.is_nil(Shown())
+            assert.equal("Banner locked.", addon.messages[#addon.messages])
+        end)
+
+        local refusals = {
+            ["in combat, before lockdown"] = { function() Event("PLAYER_REGEN_DISABLED") end, "in combat" },
+            ["under combat lockdown"] = { function() state.lockdown = true end, "in combat" },
+            ["while dead"] = { function() state.dead = true end, "while dead" },
+        }
+        for name, case in pairs(refusals) do
+            it("is refused " .. name, function()
+                case[1]()
+                assert.is_false(Move())
+                assert.is_nil(Shown())
+                assert.is_not_true(frame.mouseWheel)
+                assert.same({ "Can't move the banner " .. case[2] .. "." }, addon.messages)
+            end)
+        end
+
+        it("is locked by combat", function()
+            Move()
+            events:Fire("OnEvent", "PLAYER_REGEN_DISABLED")
+            assert.is_false(frame:IsShown())
+            assert.is_false(frame.mouseWheel)
+            state.lockdown = true
+            EndCombat()
+            assert.is_nil(Shown())
+        end)
+
+        it("is locked by death", function()
+            Move()
+            state.dead = true
+            Event("PLAYER_DEAD")
+            assert.is_nil(Shown())
+            assert.is_false(frame.mouseWheel)
+        end)
+
+        it("clamps the scale to 0.5 to 2", function()
+            local account = {}
+            Banner.Init(account)
+            Move()
+            for _ = 1, 20 do frame:Fire("OnMouseWheel", 1) end
+            assert.equal(2, account.banner.scale)
+            assert.equal(2, frame:GetScale())
+            for _ = 1, 20 do frame:Fire("OnMouseWheel", -1) end
+            assert.equal(0.5, account.banner.scale)
+            assert.equal(0.5, frame:GetScale())
+        end)
+
+        it("ignores dragging and the wheel while locked", function()
+            local account = {}
+            Banner.Init(account)
+            frame:Fire("OnDragStart")
+            assert.is_not_true(frame.moving)
+            frame:Fire("OnMouseWheel", 1)
+            assert.same({}, account.banner)
+        end)
+
+        it("saves the position when a drag ends", function()
+            local account = {}
+            Banner.Init(account)
+            frame.parent.cx, frame.parent.cy = 500, 400
+            Move()
+            frame:Fire("OnDragStart")
+            assert.is_true(frame.moving)
+            frame.cx, frame.cy = 620, 350
+            frame:Fire("OnDragStop")
+            assert.is_false(frame.moving)
+            assert.same({ x = 120, y = -50 }, account.banner)
+            assert.same({ { "CENTER", UIParent, "CENTER", 120, -50 } }, frame.points)
+        end)
+
+        it("saves the position when combat ends a drag", function()
+            local account = {}
+            Banner.Init(account)
+            frame.parent.cx, frame.parent.cy = 500, 400
+            Move()
+            frame:Fire("OnDragStart")
+            frame.cx, frame.cy = 620, 350
+            StartCombat()
+            assert.is_false(frame.moving)
+            assert.same({ x = 120, y = -50 }, account.banner)
+        end)
+
+        it("does not let a timed alert expire, then resumes with the time left", function()
+            local shows = 0
+            Push({ key = "a", duration = 8, onShow = function() shows = shows + 1 end })
+            clock.Advance(3)
+            Move()
+            assert.equal(0, clock.pending())
+            clock.Advance(100)
+            assert.is_true(Queued("a"))
+            Move()
+            assert.equal("a", Shown())
+            clock.Advance(2)
+            Move() -- 3 of the 8 left
+            clock.Advance(100)
+            Move()
+            clock.Advance(2.5)
+            assert.equal("a", Shown())
+            clock.Advance(0.5)
+            assert.is_nil(Shown())
+            assert.equal(1, shows)
+            assert.equal(1, sounds)
+        end)
+
+        it("keeps the time left when combat does the locking", function()
+            Push({ key = "a", duration = 8 })
+            clock.Advance(3)
+            Move()
+            clock.Advance(100)
+            StartCombat()
+            clock.Advance(100)
+            EndCombat()
+            assert.equal("a", Shown())
+            clock.Advance(4.5)
+            assert.equal("a", Shown())
+            clock.Advance(0.5)
+            assert.is_nil(Shown())
+        end)
+    end)
+
+    it("hides for combat, and tells the other listeners, when one listener fails", function()
+        local errors, told = 0, 0
+        _G.geterrorhandler = function() return function() errors = errors + 1 end end
+        Banner.OnVisibilityChanged(function() error("broke") end)
+        Banner.OnVisibilityChanged(function() told = told + 1 end)
+        Push({ key = "a", duration = 8 })
+        events:Fire("OnEvent", "PLAYER_REGEN_DISABLED")
+        assert.is_false(frame:IsShown())
+        assert.equal(1, errors)
+        assert.equal(1, told)
+    end)
+
+    describe("clicks", function()
+        local function Click(button)
+            frame:Fire("OnMouseUp", button)
+            clock.Advance(0)
+        end
+
+        it("dismisses a timed alert on left-click without running onRightClick", function()
+            local snoozes = 0
+            Push({ key = "a", duration = 8, onRightClick = function() snoozes = snoozes + 1 end })
+            Click("LeftButton")
+            assert.is_nil(Shown())
+            assert.is_false(Queued("a"))
+            assert.equal(0, clock.pending())
+            assert.equal(0, snoozes)
+        end)
+
+        it("also runs onRightClick on right-click", function()
+            local snoozes = 0
+            Push({ key = "a", duration = 8, onRightClick = function() snoozes = snoozes + 1 end })
+            Click("RightButton")
+            assert.equal(1, snoozes)
+            assert.is_nil(Shown())
+            assert.is_false(Queued("a"))
+        end)
+
+        it("still dismisses the alert when its onRightClick fails", function()
+            local errors = 0
+            _G.geterrorhandler = function() return function() errors = errors + 1 end end
+            Push({ key = "a", duration = 8, onRightClick = function() error("broke") end })
+            Click("RightButton")
+            assert.equal(1, errors)
+            assert.is_nil(Shown())
+        end)
+
+        it("hides the tooltip of an alert that another one replaces", function()
+            Push({ key = "a", duration = 8 })
+            Push({ key = "b", duration = 8 })
+            tooltipOwner = frame
+            Click("LeftButton")
+            assert.equal("b", Shown())
+            assert.is_nil(tooltipOwner)
+        end)
+
+        it("leaves persistent alerts alone", function()
+            local snoozes = 0
+            Push({ key = "fed", onRightClick = function() snoozes = snoozes + 1 end })
+            assert.is_false(frame:IsMouseEnabled())
+            Click("LeftButton")
+            Click("RightButton")
+            assert.equal("fed", Shown())
+            assert.equal(0, snoozes)
         end)
     end)
 end)

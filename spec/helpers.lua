@@ -24,13 +24,14 @@ local function LoadCore(addon)
     assert(ok, err)
 end
 
--- A fake addon namespace with the real shared helpers from Util.lua and Core.lua. Print and
--- the functions Printer() returns append each line, untagged, to addon.messages instead of
--- the chat. extra's keys replace any of them.
+-- A fake addon namespace with the real shared helpers from Util.lua, Core.lua and
+-- Widgets.lua. Print and the functions Printer() returns append each line, untagged, to
+-- addon.messages instead of the chat. extra's keys replace any of them.
 function M.FakeAddon(extra)
     local addon = { messages = {} }
     assert(loadfile("Util.lua"))("EspiUtils", addon)
     LoadCore(addon)
+    assert(loadfile("Widgets.lua"))("EspiUtils", addon)
     addon.Print = function(msg) addon.messages[#addon.messages + 1] = msg end
     addon.Printer = function() return addon.Print end
     for k, v in pairs(extra or {}) do addon[k] = v end
@@ -43,6 +44,14 @@ function M.RowOf(result, id)
 end
 function M.StepOf(result, id)
     for _, step in ipairs(result.steps) do if step.id == id then return step end end
+end
+
+-- WoW's CopyTable: a copy that shares no nested table with value. Other values come back as is.
+function M.CopyTable(value)
+    if type(value) ~= "table" then return value end
+    local copy = {}
+    for k, v in pairs(value) do copy[k] = M.CopyTable(v) end
+    return copy
 end
 
 -- WoW's wipe: empties t in place and returns it.
@@ -79,9 +88,12 @@ function Widget:SetText(text) self.text = text end
 -- WoW returns text as a string, numbers included.
 function Widget:GetText() return self.text ~= nil and tostring(self.text) or "" end
 function Widget:SetTexture(texture) self.texture = texture end
-function Widget:SetShown(on) self.shown = on and true or false end
-function Widget:Show() self.shown = true end
-function Widget:Hide() self.shown = false end
+function Widget:SetShown(on)
+    self.shown = on and true or false
+    if not on then self:ClearFocus() end -- a hidden edit box can't keep the focus
+end
+function Widget:Show() self:SetShown(true) end
+function Widget:Hide() self:SetShown(false) end
 function Widget:IsShown() return self.shown end
 -- Shown, and so is every parent.
 function Widget:IsVisible()
@@ -251,14 +263,28 @@ end
 -- Frames that remember their events: events.CreateFrame replaces the global, and
 -- events.Fire(event, ...) runs OnEvent on every frame registered for the event at that moment.
 -- A RegisterUnitEvent frame only gets it when the first argument is one of its units.
+-- events.frames lists the frames in creation order. events.registered logs the event of every
+-- registration in order, and events.owner[event] is the frame that registered it last; both
+-- keep it after it is unregistered. Registering an event set in events.unknown raises an error,
+-- as a client without that event does.
 function M.FakeEvents()
-    local frames = {}
-    local events = {}
+    local events = { frames = {}, registered = {}, owner = {}, unknown = {} }
+    local frames = events.frames
+
+    local function Log(frame, event)
+        if events.unknown[event] then error("Attempt to register unknown event " .. event) end
+        events.registered[#events.registered + 1] = event
+        events.owner[event] = frame
+    end
 
     function events.CreateFrame()
         local frame = { registered = {}, scripts = {} }
-        function frame:RegisterEvent(event) self.registered[event] = true end
+        function frame:RegisterEvent(event)
+            Log(self, event)
+            self.registered[event] = true
+        end
         function frame:RegisterUnitEvent(event, ...)
+            Log(self, event)
             local units = {}
             for _, unit in ipairs({ ... }) do units[unit] = true end
             self.registered[event] = units
@@ -278,6 +304,72 @@ function M.FakeEvents()
         end
     end
     return events
+end
+
+-- Loads the real Reminder.lua into addon. The returned table is filled with the options of the
+-- reminder a module makes afterwards with NewBuffReminderAPI (options.api included). wrap(api),
+-- optional, runs before the module gets the API.
+function M.LoadBuffReminder(addon, wrap)
+    assert(loadfile("Reminder.lua"))("EspiUtils", addon)
+    local NewAPI = addon.NewBuffReminderAPI
+    local captured = {}
+    addon.NewBuffReminderAPI = function(options)
+        local api = NewAPI(options)
+        for k, v in pairs(options) do captured[k] = v end
+        if wrap then wrap(api) end
+        return api
+    end
+    return captured
+end
+
+-- Fake professions client -------------------------------------------------------------------
+
+-- The globals FakeCrafting installs.
+M.CRAFTING_GLOBALS = { "C_TradeSkillUI", "C_Item", "C_Timer", "CreateFrame", "Enum", "EventUtil",
+    "ProfessionsFrame", "InCombatLockdown", "IsShiftKeyDown", "hooksecurefunc", "wipe" }
+
+-- Enum.CraftingReagentType's values.
+M.REAGENT_TYPE = { Modifying = 2, Finishing = 3, Basic = 1 }
+
+-- Installs the game globals the Materials files use. opts: tradeSkill (the
+-- C_TradeSkillUI table), CreateFrame, timer (a FakeTimer), frame (a ProfessionsFrame, or nil),
+-- names and counts (itemID -> name, count), inCombat and shift (functions, false by default).
+-- Returns what the stubs saw: requested (item IDs whose data was asked for), countCalls
+-- (GetItemCount's arguments), and waitsFor and onAddOnLoaded (EventUtil's addon and callback).
+function M.FakeCrafting(opts)
+    local calls = { requested = {}, countCalls = {} }
+    local names, counts = opts.names or {}, opts.counts or {}
+    local function No() return false end
+
+    _G.Enum = { CraftingReagentType = M.REAGENT_TYPE }
+    _G.ProfessionsFrame = opts.frame
+    _G.EventUtil = {
+        ContinueOnAddOnLoaded = function(name, fn) calls.waitsFor, calls.onAddOnLoaded = name, fn end,
+    }
+    _G.InCombatLockdown = opts.inCombat or No
+    _G.IsShiftKeyDown = opts.shift or No
+    _G.C_Timer = opts.timer.C_Timer
+    _G.CreateFrame = opts.CreateFrame
+    _G.hooksecurefunc = M.HookSecureFunc
+    _G.wipe = M.Wipe
+    _G.C_Item = {
+        GetItemNameByID = function(id) return names[id] end,
+        RequestLoadItemDataByID = function(id) calls.requested[#calls.requested + 1] = id end,
+        GetItemCount = function(id, ...)
+            calls.countCalls[#calls.countCalls + 1] = { id = id, ... }
+            return counts[id]
+        end,
+        GetItemIconByID = function(id) return "icon" .. id end,
+    }
+    _G.C_TradeSkillUI = opts.tradeSkill
+    return calls
+end
+
+-- Loads the real Materials files into addon in TOC order, after FakeCrafting.
+function M.LoadMaterials(addon)
+    assert(loadfile("MaterialsCore.lua"))("EspiUtils", addon)
+    assert(loadfile("MaterialsPanel.lua"))("EspiUtils", addon)
+    assert(loadfile("Materials.lua"))("EspiUtils", addon)
 end
 
 -- A fake ProfessionsFrame made with ui: CraftingPage.SchematicForm with an Init method and

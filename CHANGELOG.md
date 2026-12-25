@@ -1,5 +1,22 @@
 ﻿# Changelog
 
+## 1.20.0
+
+- Sorting the quest tracker no longer clears the waypoint you're following, and leaves the quests already in order at the top alone.
+- "Only green quests" uses the game's own rating, so quests 3 to 4 levels below you no longer count as green. It also resumes paused automatic sorting, as Sort already did.
+- Sort and "Only green quests" say how many quests were left out when the tracker is full.
+- Automatic quest sorting runs again after you level up.
+- Quest sorting no longer supports Classic clients, which the addon doesn't load on; an unsupported client says so.
+- The rebuff reminder notices within a few seconds when a group member goes out of range, dies or disconnects, and when they come back without the buff or with one about to expire.
+- Raw Materials: leftovers from one batch of an intermediate count toward the next use, so totals no longer ask for extra crafts.
+- Raw Materials: owned reagents of every quality rank are counted, added together.
+- Raw Materials: linked, guild and NPC profession windows no longer add recipes to your known recipes.
+- Raw Materials: turning it on with a profession open works right away, and opening professions for the first time in combat no longer leaves the panel asking for a recipe that's already selected.
+- Raw Materials: a count still being typed is saved before a recipe is added or removed or the list is cleared, and the craft list redraws after a change even in combat.
+- `/espiutils mouseover` accepts several shift-clicked spell links with no commas between them.
+- Settings from the old EspiBagRules and KeepBagsOpen addons now copy over even if Espi Utils was first used without them, as long as you haven't changed that module's settings. Players whose module already saved its settings in an earlier version are not affected.
+- Move mode no longer lets the alert on screen run out unseen, and long alert text stays inside the banner.
+
 ## 1.19.0
 
 - Left-click Sort on the quest tracker (`/espiutils quests sort`) tracks grey dungeon and raid quests too. Other dungeon and raid quests are still left out.

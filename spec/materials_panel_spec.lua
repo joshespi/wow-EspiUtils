@@ -1,12 +1,9 @@
--- Specs for the Raw Materials craft list panel in Materials.lua and the chat commands that need
--- a selected recipe. Run with: busted spec/materials_panel_spec.lua
+-- Specs for the Raw Materials panel (MaterialsPanel.lua, on the data in Materials.lua) and the
+-- chat commands that need a selected recipe. Run with: busted spec/materials_panel_spec.lua
 -- The panel is built on the fake widgets from helpers.FakeUI, attached to a fake ProfessionsFrame.
 -- C_Timer callbacks wait until Flush, so each action is followed by a Flush to render.
 
 local helpers = require("helpers")
-
-local GLOBALS = { "C_TradeSkillUI", "C_Item", "C_Timer", "CreateFrame", "Enum", "EventUtil", "ProfessionsFrame",
-    "InCombatLockdown", "IsShiftKeyDown", "hooksecurefunc", "wipe" }
 
 -- Recipes: 1 makes Bolt Stew from 2 bolts, 2 makes Thread Soup from 1 thread, 3 has no
 -- readable reagents, 4 weaves a bolt from 3 thread (indexed only with opts.intermediates).
@@ -25,20 +22,7 @@ local function Setup(opts)
     t.ui = helpers.FakeUI()
     t.timer = helpers.FakeTimer()
 
-    _G.Enum = { CraftingReagentType = { Modifying = 2, Finishing = 3 } }
-    _G.InCombatLockdown = function() return t.combat end
-    _G.IsShiftKeyDown = function() return t.shift end
-    _G.hooksecurefunc = helpers.HookSecureFunc
-    _G.C_Timer = t.timer.C_Timer
-    _G.CreateFrame = t.ui.CreateFrame
-    _G.wipe = helpers.Wipe
-    _G.C_Item = {
-        GetItemNameByID = function(id) return ({ [BOLT] = "Bolt", [THREAD] = "Thread" })[id] end,
-        RequestLoadItemDataByID = function() end,
-        GetItemCount = function() return 0 end,
-        GetItemIconByID = function(id) return "icon" .. id end,
-    }
-    _G.C_TradeSkillUI = {
+    local tradeSkill = {
         GetAllRecipeIDs = function() return {} end,
         GetRecipeInfo = function(id) return NAMES[id] and { name = NAMES[id], learned = true } end,
         GetRecipeSchematic = function(id)
@@ -46,24 +30,27 @@ local function Setup(opts)
             if not list then return nil end
             local slots = {}
             for _, r in ipairs(list) do
-                slots[#slots + 1] = { reagents = { { itemID = r[1] } }, quantityRequired = r[2], reagentType = 1 }
+                slots[#slots + 1] = { reagents = { { itemID = r[1] } }, quantityRequired = r[2],
+                    reagentType = helpers.REAGENT_TYPE.Basic }
             end
             return { reagentSlotSchematics = slots }
         end,
         GetBaseProfessionInfo = function() return { professionID = 1 } end,
     }
     t.frame = not opts.noFrame and helpers.FakeProfessionsFrame(t.ui) or nil
-    _G.ProfessionsFrame = t.frame
-    _G.EventUtil = {
-        ContinueOnAddOnLoaded = function(name, fn) t.waitsFor, t.onAddOnLoaded = name, fn end,
-    }
+    local calls = helpers.FakeCrafting({
+        timer = t.timer, frame = t.frame, CreateFrame = t.ui.CreateFrame, tradeSkill = tradeSkill,
+        names = { [BOLT] = "Bolt", [THREAD] = "Thread" },
+        counts = { [BOLT] = 0, [THREAD] = 0 },
+        inCombat = function() return t.combat end,
+        shift = function() return t.shift end,
+    })
 
     t.addon = helpers.FakeAddon({
         SetTooltip = function() end,
         AfterCombat = function(_, fn) t.afterCombat = fn end,
     })
-    assert(loadfile("MaterialsCore.lua"))("EspiUtils", t.addon)
-    assert(loadfile("Materials.lua"))("EspiUtils", t.addon)
+    helpers.LoadMaterials(t.addon)
 
     t.settings = { materials = { list = opts.list } }
     if opts.intermediates then
@@ -71,7 +58,8 @@ local function Setup(opts)
             [BOLT] = { recipeID = 4, yield = 1, profession = 1, reagents = { { id = THREAD, qty = 3 } } },
         }
     end
-    t.addon.InitializeMaterials(t.settings)
+    t.addon.InitializeMaterials(t.settings.materials)
+    t.waitsFor, t.onAddOnLoaded = calls.waitsFor, calls.onAddOnLoaded
     t.timer.Flush()
     t.list = t.settings.materials.list
     -- The panels attached to the professions window: one, once it has loaded out of combat.
@@ -107,7 +95,7 @@ local function Setup(opts)
     function t.Row(i)
         local minus = t.ui.Find({ kind = "Button", parent = t.panel, text = "-" })[i]
         assert(minus, "no craft list row " .. i)
-        -- GetListRow creates the name font string right before the - button.
+        -- The listRows pool creates the name font string right before the - button.
         local name = t.ui.created[minus.seq - 1]
         assert(name.kind == "FontString", "row name is not the widget before -")
         return {
@@ -147,7 +135,7 @@ describe("Materials panel", function()
     end)
 
     local function Run(opts)
-        restore = helpers.SaveGlobals(GLOBALS)
+        restore = helpers.SaveGlobals(helpers.CRAFTING_GLOBALS)
         return Setup(opts)
     end
 
@@ -227,10 +215,52 @@ describe("Materials panel", function()
         end)
     end)
 
+    describe("a click while the row's count box has focus", function()
+        it("+ builds on the shown count, and leaving the box keeps it", function()
+            local t = Run({ list = { { recipeID = 1, count = 4, name = "Bolt Stew" } } })
+            local row = t.Row(1)
+            row.box:SetFocus()
+            t.Click(row.plus)
+            t.Click(row.plus)
+            assert.equals("6", row.box:GetText())
+            row.box:ClearFocus()
+            t.timer.Flush()
+            assert.equals(6, t.list[1].count)
+        end)
+
+        it("- commits a typed count first", function()
+            local t = Run({ list = { { recipeID = 1, count = 4, name = "Bolt Stew" } } })
+            local row = t.Row(1)
+            t.Type(row.box, "10")
+            t.Click(row.minus)
+            assert.equals(9, t.list[1].count)
+            assert.equals("9", row.box:GetText())
+        end)
+
+        it("Add selected adds to a typed count", function()
+            local t = Run({ list = { { recipeID = 1, count = 4, name = "Bolt Stew" } } })
+            t.Select(1)
+            t.Type(t.Row(1).box, "10")
+            t.Click(t.panel.add)
+            assert.equals(11, t.list[1].count)
+            assert.equals("11", t.Row(1).box:GetText())
+        end)
+    end)
+
     describe("count box", function()
         local function Listed()
             return Run({ list = { { recipeID = 1, count = 4, name = "Bolt Stew" } } })
         end
+
+        it("keeps the focus and the typed text through a refresh", function()
+            local t = Run({ list = { { recipeID = 1, count = 4, name = "Bolt Stew" } } })
+            local box = t.Row(1).box
+            t.Type(box, "1")
+            t.Select(2) -- any refresh, such as a bag change
+            assert.is_true(box:HasFocus())
+            assert.equals("1", box:GetText())
+            assert.equals(4, t.list[1].count)
+        end)
 
         it("commits a typed number on Enter", function()
             local t = Listed()
@@ -379,6 +409,82 @@ describe("Materials panel", function()
         assert.equals("|cff999999Broken Brew|r", t.Row(2).name:GetText())
     end)
 
+    describe("layout", function()
+        -- x and y of a widget's top left corner from the panel's, following TOPLEFT anchors.
+        local function Place(t, widget)
+            if widget == t.panel then return 0, 0 end
+            local point = widget.points[1]
+            -- The fake SetAllPoints records nothing: such a frame starts where its parent does.
+            if not point and widget.kind == "Frame" then return Place(t, widget.parent) end
+            assert(point[1] == "TOPLEFT", "not placed by its top left corner")
+            local anchored = type(point[2]) == "table"
+            if anchored then assert(point[3] == "TOPLEFT", "not placed from a top left corner") end
+            local x, y = Place(t, anchored and point[2] or widget.parent)
+            return x + point[anchored and 4 or 2], y + point[anchored and 5 or 3]
+        end
+        local function At(t, widget) return { Place(t, widget) } end
+        local function Text(t, text)
+            for _, w in ipairs(t.ui.Find({ kind = "FontString", text = text })) do
+                if w:IsVisible() then return w end
+            end
+            error("not shown: " .. text)
+        end
+        local function Icons(t)
+            local shown = {}
+            for _, w in ipairs(t.ui.Find({ kind = "Texture" })) do
+                if w:IsVisible() then shown[#shown + 1] = w end
+            end
+            return shown
+        end
+        local function WatchHeight(t)
+            t.panel.SetHeight = function(_, height) t.height = height end
+        end
+
+        it("puts materials and steps below the craft list as both change", function()
+            local t = Run({ list = {
+                { recipeID = 1, count = 1, name = "Bolt Stew" },
+                { recipeID = 2, count = 1, name = "Thread Soup" },
+            } })
+            WatchHeight(t)
+            t.Click(t.Row(1).plus)
+            assert.same({ 188, -102 }, At(t, Text(t, "|cffffd100Need|r")))
+            assert.equals(2, #Icons(t))
+            assert.same({ 10, -124 }, At(t, Icons(t)[1]))
+            assert.same({ 10, -142 }, At(t, Icons(t)[2]))
+            assert.same({ 188, -125 }, At(t, Text(t, 4))) -- the first row's need
+            assert.same({ 10, -168 }, At(t, Text(t, "|cffffd100Craft in this order|r")))
+            assert.same({ 10, -186 }, At(t, Text(t, "Craft 2 x Bolt Stew")))
+            assert.same({ 10, -204 }, At(t, Text(t, "Craft 1 x Thread Soup")))
+            assert.equals(234, t.height)
+
+            t.Click(t.Row(2).remove)
+            assert.same({ 188, -80 }, At(t, Text(t, "|cffffd100Need|r")))
+            assert.equals(1, #Icons(t))
+            assert.same({ 10, -102 }, At(t, Icons(t)[1]))
+            assert.same({ 10, -128 }, At(t, Text(t, "Craft 2 x Bolt Stew")))
+            assert.equals(158, t.height)
+        end)
+
+        it("starts right below the buttons with an empty list", function()
+            local t = Run()
+            WatchHeight(t)
+            t.Select(1)
+            assert.same({ 188, -54 }, At(t, Text(t, "|cffffd100Need|r")))
+            assert.same({ 10, -76 }, At(t, Icons(t)[1]))
+            assert.same({ 10, -102 }, At(t, Text(t, "Craft 1 x Bolt Stew")))
+            assert.equals(132, t.height)
+        end)
+
+        it("puts the empty text below the craft list", function()
+            local t = Run({ list = { { recipeID = 3, count = 1, name = "Broken Brew" } } })
+            WatchHeight(t)
+            t.Click(t.Row(1).plus)
+            assert.same({ 10, -80 }, At(t, t.panel.empty))
+            assert.equals(118, t.height)
+            assert.equals(0, #Icons(t))
+        end)
+    end)
+
     describe("Craft in this order", function()
         local HEADING = "|cffffd100Craft in this order|r"
 
@@ -467,6 +573,27 @@ describe("Materials panel", function()
             assert.equals(1, #t.Panels())
         end)
 
+        it("picks up the recipe selected before it attached", function()
+            local t = Run({ combat = true })
+            t.frame.CraftingPage.SchematicForm.GetRecipeInfo = function() return { recipeID = 1 } end
+            t.combat = false
+            t.afterCombat()
+            t.panel = t.Panels()[1]
+            t.timer.Flush()
+            assert.equals("Bolt Stew x1", t.panel.title:GetText())
+            assert.is_true(t.panel.add:IsEnabled())
+        end)
+
+        it("asks for a recipe when the form has none yet", function()
+            local t = Run({ combat = true })
+            t.frame.CraftingPage.SchematicForm.GetRecipeInfo = function() return nil end
+            t.combat = false
+            t.afterCombat()
+            t.panel = t.Panels()[1]
+            t.timer.Flush()
+            assert.equals("Select a recipe to see its raw materials.", t.panel.empty:GetText())
+        end)
+
         it("says nothing when the client has no professions window", function()
             local t = Run({ noFrame = true })
             t.onAddOnLoaded()
@@ -489,6 +616,86 @@ describe("Materials panel", function()
             events:Fire("OnEvent", "PLAYER_REGEN_ENABLED")
             t.timer.Flush()
             assert.equals("Bolt Stew x1", t.panel.title:GetText())
+        end)
+
+        it("redraws the craft list after a change, so a row's buttons act on the entry it shows", function()
+            local t = Run({ list = { { recipeID = 1, count = 1, name = "A" },
+                { recipeID = 2, count = 1, name = "B" }, { recipeID = 3, count = 1, name = "C" } } })
+            local second, third = t.Row(2).name:GetText(), t.Row(3).name:GetText()
+            t.combat = true
+            t.Click(t.Row(1).remove)
+            assert.equals(second, t.Row(1).name:GetText())
+            assert.equals(third, t.Row(2).name:GetText())
+            t.Click(t.Row(1).remove)
+            assert.equals(1, #t.list)
+            assert.equals(3, t.list[1].recipeID)
+        end)
+
+        it("shows a count changed with +, so leaving the box keeps it", function()
+            local t = Run({ list = { { recipeID = 1, count = 4, name = "Bolt Stew" } } })
+            t.combat = true
+            t.Click(t.Row(1).plus)
+            assert.equals("5", t.Row(1).box:GetText())
+            t.Row(1).box:SetFocus()
+            t.Row(1).box:ClearFocus()
+            assert.equals(5, t.list[1].count)
+        end)
+
+        it("redraws a list cleared while the panel was hidden when it is shown again", function()
+            local t = Run({ list = { { recipeID = 1, count = 4, name = "Bolt Stew" } } })
+            t.combat = true
+            t.panel:Hide()
+            t.Command("clear")
+            t.panel:Show()
+            t.panel:Fire("OnShow")
+            t.timer.Flush()
+            assert.is_false(t.Row(1).name:IsShown())
+        end)
+    end)
+
+    describe("chat while a count box has focus", function()
+        local function Typing()
+            local t = Run({ list = { { recipeID = 1, count = 4, name = "Bolt Stew" } } })
+            t.Select(1)
+            t.Type(t.Row(1).box, "10")
+            return t, t.Row(1).box
+        end
+
+        it("mats clear takes the focus at once and empties the list", function()
+            local t, box = Typing()
+            t.addon.HandleMaterialsCommand("clear", "")
+            assert.is_false(box:HasFocus()) -- before the refresh
+            assert.same({}, t.list)
+            t.timer.Flush()
+            assert.same({}, t.list)
+            assert.is_false(box:IsShown())
+            assert.same({ "craft list cleared." }, t.addon.messages)
+        end)
+
+        it("mats clear takes the focus in combat too", function()
+            local t, box = Typing()
+            t.combat = true
+            t.Command("clear")
+            assert.is_false(box:HasFocus())
+            assert.same({}, t.list)
+        end)
+
+        it("mats clear keeps the typed text off an entry added right after", function()
+            local t, box = Typing()
+            t.addon.HandleMaterialsCommand("clear", "")
+            t.addon.HandleMaterialsCommand("add", "2")
+            t.timer.Flush()
+            assert.same({ { recipeID = 1, count = 2, name = "Bolt Stew" } }, t.list)
+            assert.equals("2", box:GetText())
+        end)
+
+        it("mats add saves the typed count first, then adds to it", function()
+            local t, box = Typing()
+            t.Command("add", "3")
+            assert.equals(13, t.list[1].count)
+            assert.is_false(box:HasFocus())
+            assert.equals("13", box:GetText())
+            assert.same({ "added 3 x Bolt Stew (now 13)." }, t.addon.messages)
         end)
     end)
 

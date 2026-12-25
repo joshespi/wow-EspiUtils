@@ -1,4 +1,5 @@
--- Unit specs for chat posting in Bewsh.lua, run with: busted spec/bewsh_spec.lua
+-- Unit specs for the alert, chat posting and command words in Bewsh.lua, run with:
+-- busted spec/bewsh_spec.lua
 
 local helpers = require("helpers")
 
@@ -9,6 +10,8 @@ describe("Bewsh chat", function()
     local restore, addon, boosh, events
     -- Game state the stubs read; tests change it.
     local sent, locked, guild, home, raid, instance, failOn
+    -- Banner calls, and whether it allows a preview.
+    local pushed, previewed, previewable
 
     local function Fire(...) events.Fire(...) end
 
@@ -33,14 +36,22 @@ describe("Bewsh chat", function()
         _G.IsInRaid = function() return raid end
         _G.IsInGuild = function() return guild end
         _G.UnitLevel = function() return 41 end
-        addon = helpers.FakeAddon({ Banner = { Push = function() end, Dismiss = function() end } })
+        pushed, previewed, previewable = {}, {}, true
+        addon = helpers.FakeAddon({ Banner = {
+            Push = function(alert) pushed[#pushed + 1] = alert end,
+            Preview = function(alert)
+                previewed[#previewed + 1] = alert
+                return previewable
+            end,
+            Dismiss = function() end,
+        } })
         assert(loadfile("Bewsh.lua"))("EspiUtils", addon)
         boosh = addon.Bewsh
     end)
     after_each(function() restore() end)
 
     local function Start(toGuild, toParty)
-        addon.InitializeBewsh({ bewsh = { guild = toGuild, party = toParty } })
+        addon.InitializeBewsh({ guild = toGuild, party = toParty })
     end
 
     describe("on level up", function()
@@ -190,6 +201,85 @@ describe("Bewsh chat", function()
             boosh.Set("party", true)
             Unlock()
             assert.same({}, sent)
+        end)
+    end)
+
+    describe("alert", function()
+        it("is pushed on level up with the level", function()
+            Start(false, false)
+            Fire("PLAYER_LEVEL_UP", 42)
+            assert.equal(1, #pushed)
+            assert.equal("bewsh", pushed[1].key)
+            assert.equal("Boosh!", pushed[1].title)
+            assert.equal("You booshed! Level 42.", pushed[1].text)
+            assert.equal(6, pushed[1].duration)
+            assert.same({ "Why boosh?", boosh.Story }, pushed[1].tooltip)
+        end)
+
+        it("leaves the level out when the event has none", function()
+            Start(false, false)
+            Fire("PLAYER_LEVEL_UP")
+            assert.equal("You booshed!", pushed[1].text)
+        end)
+
+        it("is not pushed while turned off", function()
+            Start(false, false)
+            boosh.Set("enabled", false)
+            Fire("PLAYER_LEVEL_UP", 42)
+            assert.same({}, pushed)
+        end)
+    end)
+
+    describe("command words", function()
+        before_each(function() Start(false, false) end)
+
+        local function Command(action, value)
+            addon.messages = {}
+            addon.HandleBewshCommand(action, value or "")
+            return addon.messages
+        end
+
+        it("turns the notification off and on", function()
+            assert.same({ "level-up notification off." }, Command("off"))
+            assert.is_false(boosh.GetSettings().enabled)
+            assert.same({ "level-up notification on." }, Command("on"))
+            assert.is_true(boosh.GetSettings().enabled)
+        end)
+
+        for _, channel in ipairs({ "guild", "party" }) do
+            it("toggles posting to " .. channel, function()
+                assert.same({ "posting \"boosh\" to " .. channel .. " on." }, Command(channel))
+                assert.is_true(boosh.GetSettings()[channel])
+                assert.same({ "posting \"boosh\" to " .. channel .. " off." }, Command(channel))
+                assert.is_false(boosh.GetSettings()[channel])
+            end)
+        end
+
+        it("reports status for no word or status", function()
+            boosh.Set("party", true)
+            local expected = { "level-up notification on. Guild post off, party post on." }
+            assert.same(expected, Command(""))
+            assert.same(expected, Command("status"))
+        end)
+
+        it("previews the alert on test", function()
+            assert.same({}, Command("test"))
+            assert.equal("You booshed! Level 41.", previewed[1].text)
+            assert.same({}, pushed)
+        end)
+
+        it("says when the preview is blocked", function()
+            previewable = false
+            assert.same({ "Preview available while alive and out of combat." }, Command("test"))
+        end)
+
+        it("passes the story target on in any case", function()
+            Command("story", "PARTY")
+            assert.same({ "PARTY: " .. SENTENCE1, "PARTY: " .. SENTENCE2 }, sent)
+        end)
+
+        it("shows the usage for another word", function()
+            assert.same({ "use /espiutils boosh " .. boosh.Usage .. "." }, Command("nope"))
         end)
     end)
 

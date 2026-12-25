@@ -105,9 +105,16 @@ local function apply()
                 numChar = numChar + 1
                 made = made + 1
             end
-        elseif strtrim(GetMacroBody(idx) or "") ~= body then
-            EditMacro(idx, name, nil, body)
-            updated = updated + 1
+        else
+            local current = GetMacroBody(idx)
+            if strtrim(current or "") ~= body then
+                if ourMacroSpell(name, current) then
+                    EditMacro(idx, name, nil, body)
+                    updated = updated + 1
+                else
+                    notes[#notes + 1] = "your own macro is named " .. name .. ", skipped: " .. e.name
+                end
+            end
         end
     end
 
@@ -224,18 +231,28 @@ local function resolveSpell(text)
     if best and not tie then return best end
 end
 
-local function parseSpell(arg)
-    local id = arg:match("|Hspell:(%d+)")
-    if id then
-        return C_Spell.GetSpellName(tonumber(id))
-    end
-    arg = strtrim(arg)
-    return arg ~= "" and arg or nil
+-- Stands in for a comma inside a spell link's name while the text is split.
+local LINK_COMMA = "\1"
+-- Put around each link's name, so links with only spaces between them can be told apart.
+local LINK_EDGE = "\2"
+
+-- text with each spell link replaced by the spell's name, its commas as LINK_COMMA. A comma goes
+-- between links that have none.
+local function unlinkSpells(text)
+    local count
+    text, count = text:gsub("|Hspell:(%d+)[^|]*|h%[?(.-)%]?|h", function(id, shown)
+        return LINK_EDGE .. (C_Spell.GetSpellName(tonumber(id)) or shown):gsub(",", LINK_COMMA) .. LINK_EDGE
+    end)
+    if count == 0 then return text end
+    -- the link's colour codes
+    text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|cn[^:]*:", ""):gsub("|r", "")
+    return (text:gsub(LINK_EDGE .. "%s*" .. LINK_EDGE, ","):gsub(LINK_EDGE, ""))
 end
 
--- The comma-separated spells in text. Text that is one spell's full name stays whole, since some
--- names hold commas ("Storm, Earth, and Fire").
+-- The comma-separated spell names in text, trimmed, blanks left out. Text that is one spell's
+-- full name stays whole, since some names hold commas ("Storm, Earth, and Fire").
 local function splitSpells(text)
+    text = unlinkSpells(text)
     local whole = strtrim(text)
     if whole:find(",", 1, true) then
         if find(whole) then return { whole } end
@@ -245,17 +262,21 @@ local function splitSpells(text)
         end
     end
     local pieces = {}
-    for piece in text:gmatch("[^,]+") do pieces[#pieces + 1] = piece end
+    for piece in text:gmatch("[^,]+") do
+        piece = strtrim(piece):gsub(LINK_COMMA, ",")
+        if piece ~= "" then pieces[#pieces + 1] = piece end
+    end
     return pieces
 end
 
 local function add(cmd, list)
     local kind = KIND[cmd]
-    local parsed, changed = false, false
-    for _, piece in ipairs(splitSpells(list)) do
-        local spell = parseSpell(piece)
-        if spell then
-            parsed = true
+    local changed = false
+    local names = splitSpells(list)
+    for _, spell in ipairs(names) do
+        -- A listed spell may be another spec's, so the spellbook doesn't get to correct it.
+        local _, existing, clash = find(spell)
+        if not existing then
             local fixed, ambiguous = resolveSpell(spell)
             if fixed and fixed ~= spell then
                 say(("corrected '%s' -> '%s'"):format(spell, fixed))
@@ -263,23 +284,23 @@ local function add(cmd, list)
             elseif ambiguous then
                 say(spell .. ": matches " .. table.concat(ambiguous, ", ") .. " (using as typed)")
             end
-            local _, existing, clash = find(spell)
-            if clash then
-                say(spell .. ": macro name same as " .. clash .. " after truncation, skipped")
+            _, existing, clash = find(spell)
+        end
+        if clash then
+            say(spell .. ": macro name same as " .. clash .. " after truncation, skipped")
+        else
+            if existing then
+                existing.kind = kind
             else
-                if existing then
-                    existing.kind = kind
-                else
-                    table.insert(spells, { name = spell, kind = kind })
-                end
-                if not C_Spell.GetSpellInfo(spell) then
-                    say(spell .. ": not in your spellbook (other spec?), saved anyway")
-                end
-                changed = true
+                table.insert(spells, { name = spell, kind = kind })
             end
+            if not C_Spell.GetSpellInfo(spell) then
+                say(spell .. ": not in your spellbook (other spec?), saved anyway")
+            end
+            changed = true
         end
     end
-    if not parsed then
+    if #names == 0 then
         say("usage: /espiutils mouseover " .. cmd .. " Spell One, Spell Two")
     elseif changed then
         requestSync()
@@ -299,14 +320,13 @@ end
 -- waits for combat to end.
 local function remove(list)
     local changed = false
-    for _, piece in ipairs(splitSpells(list)) do
-        local spell = parseSpell(piece) -- nil for a blank piece ("a,,b")
-        local i = spell and find(spell)
+    for _, spell in ipairs(splitSpells(list)) do
+        local i = find(spell)
         if i then
             local e = table.remove(spells, i)
             say("removed " .. e.name)
             changed = true
-        elseif spell then
+        else
             say("not in list: " .. spell)
         end
     end
@@ -332,16 +352,16 @@ local function help()
     say("Shift-click spells from the spellbook to insert them.")
 end
 
-function EspiUtils.HandleMouseoverCommand(msg)
-    local cmd, rest = msg:match("^(%S*)%s*(.-)%s*$")
-    cmd = cmd:lower()
-    if KIND[cmd] then
-        add(cmd, rest)
-    elseif cmd == "del" or cmd == "remove" then
-        remove(rest)
-    elseif cmd == "list" then
+-- action is already lowercased by the /espiutils dispatcher; value is the text after it, the
+-- spell names with their case kept.
+function EspiUtils.HandleMouseoverCommand(action, value)
+    if KIND[action] then
+        add(action, value)
+    elseif action == "del" or action == "remove" then
+        remove(value)
+    elseif action == "list" then
         list()
-    elseif cmd == "sync" then
+    elseif action == "sync" then
         requestSync(true)
     else
         help()

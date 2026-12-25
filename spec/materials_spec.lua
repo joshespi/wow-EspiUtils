@@ -7,16 +7,16 @@ local helpers = require("helpers")
 local TOP, BOLT, THREAD = 100, 10, 20
 local PLAYER_PROF = 1
 
--- opts: recipes (outputItemID -> index entry), top (reagents of recipe 1 as { {id, qty} }),
--- reagents (recipeID -> reagents as { {id, qty} }, for recipes other than 1),
+-- opts: recipes (outputItemID -> index entry), top (reagents of recipe 1 as { {id, qty, otherRanks} }),
+-- reagents (recipeID -> reagents as { {id, qty, otherRanks} }, for recipes other than 1),
 -- owned (itemID -> count), names (itemID -> name), settings (overrides for the materials db),
--- profession (what the open profession reports), recipeName (replaces the recipe name source)
+-- yields (recipeID -> { yield, varies } of a listed recipe), profession (what the open profession reports), recipeName (replaces the recipe name source)
 local function Setup(opts)
     local owned = opts.owned or {}
     local names = opts.names or {}
     local function Reagents(list)
         local out = {}
-        for _, r in ipairs(list) do out[#out + 1] = { id = r[1], qty = r[2] } end
+        for _, r in ipairs(list) do out[#out + 1] = { id = r[1], qty = r[2], otherRanks = r[3] } end
         return out
     end
     local byRecipe = {}
@@ -30,7 +30,10 @@ local function Setup(opts)
         recipes = opts.recipes or {},
         settings = settings,
         profession = opts.profession or PLAYER_PROF,
-        reagents = function(id) return byRecipe[id] end,
+        reagents = function(id)
+            local yield = opts.yields and opts.yields[id] or {}
+            return byRecipe[id], yield[1], yield[2]
+        end,
         recipeName = opts.recipeName or function(id) return "Recipe " .. id end,
         owned = function(id) return owned[id] or 0 end,
         itemName = function(id) return names[id] or ("item:" .. id) end,
@@ -82,7 +85,7 @@ describe("Materials Compute", function()
         assert.is_nil(RowOf(result, BOLT))
         assert.equals(1, #result.steps)
         assert.same({ id = BOLT, crafts = 3, yield = 2 }, result.steps[1])
-        assert.same({ recipeID = 1, name = "Recipe 1", count = 1 }, result.entries[1])
+        assert.same({ recipeID = 1, name = "Recipe 1", count = 1, yield = 1 }, result.entries[1])
     end)
 
     it("scales by the craft count", function()
@@ -256,6 +259,48 @@ describe("Materials Compute", function()
         end)
     end)
 
+    describe("quality ranks", function()
+        local BOLT2, BOLT3, THREAD2 = 110, 111, 120
+
+        it("adds the owned items of every rank to a raw row", function()
+            local t = Setup({ top = { { BOLT, 5, { BOLT2, BOLT3 } } }, owned = { [BOLT2] = 1, [BOLT3] = 2 } })
+            local result = t.Compute(1, 1)
+            assert.equals(1, #result.raw)
+            assert.same({ id = BOLT, need = 5, have = 3, short = 2, name = "item:10" }, result.raw[1])
+        end)
+
+        it("uses owned intermediates of every rank", function()
+            local t = BoltSetup({ top = { { BOLT, 5, { BOLT2 } } }, owned = { [BOLT] = 1, [BOLT2] = 2 } })
+            local result = t.Compute(1, 1)
+            assert.equals(3, RowOf(result, BOLT).need)
+            assert.equals(3, RowOf(result, BOLT).have)
+            assert.equals(1, StepOf(result, BOLT).crafts)
+            assert.equals(3, RowOf(result, THREAD).need)
+        end)
+
+        it("reads the ranks of an indexed recipe's reagents", function()
+            local t = BoltSetup({
+                recipes = { [BOLT] = Entry(2, 2, { { id = THREAD, qty = 3, otherRanks = { THREAD2 } } }) },
+                owned = { [THREAD2] = 4 },
+            })
+            assert.equals(4, RowOf(t.Compute(1, 1), THREAD).have)
+        end)
+
+        it("counts them for a reagent shared with a recipe that has none saved", function()
+            local t = Setup({
+                reagents = { [1] = { { BOLT, 1 } }, [3] = { { BOLT, 1, { BOLT2 } } } },
+                owned = { [BOLT2] = 2 },
+            })
+            local result = t.ComputeList({ { recipeID = 1, count = 1 }, { recipeID = 3, count = 1 } })
+            assert.equals(2, RowOf(result, BOLT).have)
+        end)
+
+        it("counts an item listed twice once", function()
+            local t = Setup({ top = { { BOLT, 5, { BOLT, BOLT2, BOLT2 } } }, owned = { [BOLT] = 1, [BOLT2] = 1 } })
+            assert.equals(2, RowOf(t.Compute(1, 1), BOLT).have)
+        end)
+    end)
+
     it("sorts short descending, then by name", function()
         local t = Setup({
             recipes = {},
@@ -282,6 +327,17 @@ describe("Materials Compute", function()
         assert.is_true(t.Compute(1, 1).varies)
         assert.is_false(BoltSetup().Compute(1, 1).varies)
     end)
+
+    it("flags varies for a listed recipe only when it is in the breakdown", function()
+        local t = Setup({
+            reagents = { [2] = { { THREAD, 1 } }, [3] = {} },
+            yields = { [2] = { 2, true }, [3] = { 2, true } },
+            top = { { BOLT, 5 } },
+        })
+        local fixed, varying, unreadable = { recipeID = 1, count = 1 }, { recipeID = 2, count = 1 }, { recipeID = 3, count = 1 }
+        assert.is_true(t.ComputeList({ fixed, varying }).varies)
+        assert.is_false(t.ComputeList({ fixed, unreadable }).varies)
+    end)
 end)
 
 describe("Materials ComputeList", function()
@@ -304,8 +360,8 @@ describe("Materials ComputeList", function()
         assert.equals(12, RowOf(result, DUST).need)
         assert.equals(2, #result.raw)
         assert.equals(2, #result.entries)
-        assert.same({ recipeID = 1, name = "Recipe 1", count = 2 }, result.entries[1])
-        assert.same({ recipeID = 3, name = "Recipe 3", count = 3 }, result.entries[2])
+        assert.same({ recipeID = 1, name = "Recipe 1", count = 2, yield = 1 }, result.entries[1])
+        assert.same({ recipeID = 3, name = "Recipe 3", count = 3, yield = 1 }, result.entries[2])
     end)
 
     it("uses an owned intermediate's bag stock once across entries", function()
@@ -341,9 +397,64 @@ describe("Materials ComputeList", function()
         local bolts = 0
         for _, step in ipairs(result.steps) do if step.id == BOLT then bolts = bolts + 1 end end
         assert.equals(1, bolts)
-        -- ceil(5/2) + ceil(1/2) = 3 + 1 crafts -> 12 thread
-        assert.equals(4, StepOf(result, BOLT).crafts)
-        assert.equals(12, RowOf(result, THREAD).need)
+        -- ceil(5/2) = 3 crafts leave 1 bolt over for recipe 3 -> 9 thread
+        assert.equals(3, StepOf(result, BOLT).crafts)
+        assert.equals(9, RowOf(result, THREAD).need)
+    end)
+
+    describe("leftovers of a batch", function()
+        local function Batch(yield, extra)
+            local opts = {
+                recipes = { [BOLT] = Entry(2, yield, { { id = THREAD, qty = 3 } }) },
+                reagents = { [1] = { { BOLT, 1 } }, [3] = { { BOLT, 1 } } },
+            }
+            for k, v in pairs(extra or {}) do opts[k] = v end
+            return Setup(opts)
+        end
+        local function Both(t, count)
+            return t.ComputeList({ { recipeID = 1, count = count or 1 }, { recipeID = 3, count = count or 1 } })
+        end
+
+        it("cover a later entry with no extra craft and no row", function()
+            local result = Both(Batch(5))
+            assert.equals(1, StepOf(result, BOLT).crafts)
+            assert.equals(3, RowOf(result, THREAD).need)
+            assert.is_nil(RowOf(result, BOLT))
+        end)
+
+        it("are used up before another craft is added", function()
+            -- 4 + 4 bolts at 5 per craft: 1 left over, then 3 more needed.
+            local result = Both(Batch(5), 4)
+            assert.equals(2, StepOf(result, BOLT).crafts)
+            assert.equals(6, RowOf(result, THREAD).need)
+        end)
+
+        it("don't count as owned", function()
+            local result = Both(Batch(5, { owned = { [BOLT] = 1 } }), 2)
+            local bolt = RowOf(result, BOLT)
+            assert.equals(1, bolt.need) -- only the bag part
+            assert.equals(1, bolt.have)
+            assert.equals(1, StepOf(result, BOLT).crafts)
+        end)
+
+        it("are used with useIntermediates off", function()
+            local result = Both(Batch(5, { owned = { [BOLT] = 9 }, settings = { useIntermediates = false } }))
+            assert.is_nil(RowOf(result, BOLT))
+            assert.equals(1, StepOf(result, BOLT).crafts)
+        end)
+
+        it("keep a step after the steps that make its reagents", function()
+            -- Entry 1 winds a spool with one left over; the bolt for entry 3 uses it.
+            local SPOOL = 30
+            local t = Batch(1, {
+                recipes = {
+                    [BOLT] = Entry(2, 1, { { id = SPOOL, qty = 1 } }),
+                    [SPOOL] = Entry(5, 2, { { id = THREAD, qty = 1 } }),
+                },
+                reagents = { [1] = { { SPOOL, 1 } }, [3] = { { BOLT, 1 } } },
+            })
+            assert.same({ { id = SPOOL, crafts = 1, yield = 2 }, { id = BOLT, crafts = 1, yield = 1 } }, Both(t).steps)
+        end)
     end)
 
     it("uses the entry's saved name over the recipe name", function()

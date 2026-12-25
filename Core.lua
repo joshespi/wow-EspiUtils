@@ -36,6 +36,17 @@ function EspiUtils.Printer(label, color)
     end
 end
 
+-- Runs fn(...); an error goes to the client's error handler instead of stopping the caller.
+-- Returns false after an error, else true and fn's results. For calling out to other modules.
+function EspiUtils.SafeCall(fn, ...)
+    return xpcall(fn, geterrorhandler(), ...)
+end
+
+-- Registers each event on frame, skipping any this client doesn't have.
+function EspiUtils.RegisterEvents(frame, events)
+    for _, event in ipairs(events) do pcall(frame.RegisterEvent, frame, event) end
+end
+
 local WHITE = { 1, 1, 1 }
 
 -- Tooltip on owner: title, then any further lines, all wrapped. No title: none.
@@ -71,7 +82,7 @@ function EspiUtils.SetTooltip(widget, content, anchor)
 end
 
 -- Runs fn now when out of combat; otherwise once combat ends. Queuing the same key again
--- replaces the earlier fn, so repeats collapse. Each callback runs under xpcall.
+-- replaces the earlier fn, so repeats collapse. An error in one doesn't stop the others.
 local combatQueue = {}
 local combatFrame = CreateFrame("Frame")
 combatFrame:SetScript("OnEvent", function(self)
@@ -79,7 +90,7 @@ combatFrame:SetScript("OnEvent", function(self)
     local queue = combatQueue
     combatQueue = {}
     for _, fn in pairs(queue) do
-        xpcall(fn, geterrorhandler())
+        EspiUtils.SafeCall(fn)
     end
 end)
 function EspiUtils.AfterCombat(key, fn)
@@ -156,6 +167,18 @@ function EspiUtils.AurasSecret()
     return C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret() or false
 end
 
+-- The expiration time of the aura called name on unit (0 when it doesn't expire, false when it
+-- is missing), then the aura. An expiration already in the past is returned as it is. Returns
+-- nil, nil, true when the client would not tell us (secret values).
+function EspiUtils.ReadAura(unit, name, filter)
+    local aura = C_UnitAuras.GetAuraDataBySpellName(unit, name, filter)
+    if EspiUtils.IsSecret(aura) then return nil, nil, true end
+    if not aura then return false end
+    local expiration = aura.expirationTime
+    if EspiUtils.IsSecret(expiration) then return nil, nil, true end
+    return expiration or 0, aura
+end
+
 -- Bags --------------------------------------------------------------------------------
 
 -- The last bag ID that holds items: the reagent bag where it exists. Bags run from
@@ -171,15 +194,36 @@ function EspiUtils.NumSlots(bag)
 end
 
 -- Whether any left-hand line of a bag item's tooltip passes test(text). Returns nil when the
--- item's data hasn't loaded yet (worth asking again later), and nil, true when the tooltip API
+-- item's data hasn't loaded yet or a line is secret (worth asking again later), and nil, true when the tooltip API
 -- is missing altogether.
 function EspiUtils.BagTooltipMatches(bag, slot, test)
     if not (C_TooltipInfo and C_TooltipInfo.GetBagItem) then return nil, true end
     local data = C_TooltipInfo.GetBagItem(bag, slot)
     if not (data and data.lines and #data.lines > 0) then return nil end
+    local unsure = false
     for _, line in ipairs(data.lines) do
         local text = line.leftText
-        if text and not EspiUtils.IsSecret(text) and test(text) then return true end
+        if EspiUtils.IsSecret(text) or (text and text == RETRIEVING_ITEM_INFO) then
+            unsure = true
+        elseif text and test(text) then
+            return true
+        end
     end
+    if unsure then return nil end
     return false
+end
+
+-- Returns fn(bag, slot, itemID): BagTooltipMatches remembered per item, so each item's tooltip is
+-- read once per session. nil while the item's data hasn't loaded (ask again later). withoutAPI: the
+-- answer on clients without the tooltip API.
+function EspiUtils.ItemTooltipTest(test, withoutAPI)
+    local known = {} -- itemID -> bool
+    return function(bag, slot, itemID)
+        if known[itemID] == nil then
+            local matches, noAPI = EspiUtils.BagTooltipMatches(bag, slot, test)
+            if noAPI then return withoutAPI end
+            known[itemID] = matches
+        end
+        return known[itemID]
+    end
 end

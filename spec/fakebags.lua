@@ -11,6 +11,10 @@
 -- Like the client, a drop doesn't change the slots at once: both stay locked with their old
 -- contents until the drop lands, opts.lockTicks ticks later. A locked slot ignores pickups and
 -- drops. An item on the cursor stays in its slot, locked, until it is dropped.
+--
+-- With opts.combined the client shows the combined backpack. Its item buttons are in
+-- bags.buttons, laid out as Blizzard's ContainerFrame.lua does it; a spec may move them
+-- (top, left) or drop some to stand in for another layout.
 
 local helpers = require("helpers")
 
@@ -22,12 +26,17 @@ Bags.__index = Bags
 M.TICK = 0.05 -- seconds per tick, the sort's own step interval
 M.REAGENT_BAG = 5
 M.BANKER = 8
+M.BUILD = 120000 -- the interface number GetBuildInfo reports
+
+local COLUMNS = 10      -- combined backpack columns
+local BUTTON_PITCH = 42 -- a 37px item button and 5px spacing
 
 M.GLOBALS = { "BagItemAutoSortButton", "C_AddOns", "C_Container", "C_EquipmentSet", "C_Item", "C_Secrets",
     "C_Timer", "C_TooltipInfo", "ClearCursor", "ContainerFrameCombinedBags", "ContainerFrameSettingsManager",
-    "ContainerFrame_GetContainerNumSlots", "CreateFrame", "Enum", "EventUtil", "GameTooltip", "GetContainerNumSlots",
-    "GetCursorInfo", "GetItemFamily", "GetTime", "ITEM_CONJURED", "InCombatLockdown", "IsShiftKeyDown",
-    "ItemLocation", "NUM_BAG_FRAMES", "NUM_TOTAL_BAG_FRAMES", "PlaySound", "SOUNDKIT", "UnitClass",
+    "ContainerFrame_GetContainerNumSlots", "CreateFrame", "Enum", "EventUtil", "GameTooltip", "GetBuildInfo",
+    "GetContainerNumSlots", "GetCursorInfo", "GetItemFamily", "GetTime", "ITEM_CONJURED", "InCombatLockdown", "IsShiftKeyDown",
+    "ItemLocation", "NUM_BAG_FRAMES", "NUM_TOTAL_BAG_FRAMES", "OpenAllBags",
+    "PlaySound", "SOUNDKIT", "UnitClass",
     "UnitClassBase", "bit", "date", "debugprofilestop", "geterrorhandler", "issecretvalue", "strtrim" }
 
 -- Lua 5.4 has no bit library.
@@ -50,6 +59,8 @@ end
 --     "server" takes the drop, locks both slots, then changes nothing.
 --   noEvents: BAG_UPDATE_DELAYED never fires.
 --   sets: { { name, spec }, ... } equipment sets, by set ID.
+--   combined: the client uses the combined backpack, open unless closed is set.
+--   closed: the combined backpack starts closed, with no buttons until OpenAllBags.
 function M.New(opts)
     local self = setmetatable({}, Bags)
     self.opts = opts
@@ -64,6 +75,8 @@ function M.New(opts)
     self.bank = {}      -- itemID -> count deposited
     self.errors = {}    -- what the addon passed to geterrorhandler()
     self.combat, self.shift = false, false
+    self.buttons, self.shown = {}, false
+    self.opened = 0 -- OpenAllBags calls
     for bag in pairs(opts.slots) do self.contents[bag] = {} end
     return self
 end
@@ -276,6 +289,47 @@ function Bags:MostPerTick()
     return most
 end
 
+-- Combined backpack --------------------------------------------------------------------------
+
+-- Like the client: buttons are made for bags 4 down to 0 (never the reagent bag), each from its
+-- last slot to its first, and fill a grid from the bottom right leftwards, then upwards. So the
+-- top row is the partial one, right-aligned, and it starts at the backpack's first slot.
+function Bags:OpenCombined()
+    self.shown, self.buttons = true, {}
+    for bag = _G.NUM_BAG_FRAMES, 0, -1 do
+        for slot = self.opts.slots[bag] or 0, 1, -1 do
+            local k = #self.buttons
+            local button = { bag = bag, slot = slot,
+                left = (COLUMNS - 1 - k % COLUMNS) * BUTTON_PITCH,
+                top = 100 + math.floor(k / COLUMNS) * BUTTON_PITCH }
+            function button.GetBagID() return button.bag end
+            function button.GetID() return button.slot end
+            function button.GetTop() return button.top end
+            function button.GetLeft() return button.left end
+            self.buttons[k + 1] = button
+        end
+    end
+end
+
+function Bags:Button(bag, slot)
+    for _, button in ipairs(self.buttons) do
+        if button.bag == bag and button.slot == slot then return button end
+    end
+end
+
+function Bags:InstallCombined()
+    _G.ContainerFrameSettingsManager = { IsUsingCombinedBags = function() return true end }
+    _G.ContainerFrameCombinedBags = {
+        IsShown = function() return self.shown end,
+        EnumerateValidItems = function() return ipairs(self.buttons) end,
+    }
+    _G.OpenAllBags = function()
+        self.opened = self.opened + 1
+        if not self.shown then self:OpenCombined() end
+    end
+    if not self.opts.closed then self:OpenCombined() end
+end
+
 -- Frames and events ------------------------------------------------------------------------
 
 function Bags:NewFrame()
@@ -426,7 +480,7 @@ function Bags:Install()
         BagSlotFlags = { DisableAutoSort = 1 },
         BankType = { Character = 0 },
         ItemBind = { ToWoWAccount = 7, ToBnetAccount = 8, ToBnetAccountUntilEquipped = 9 },
-        ItemClass = { Consumable = 0, Weapon = 2, Armor = 4, Questitem = 12, Miscellaneous = 15, Profession = 19 },
+        ItemClass = { Consumable = 0, Container = 1, Weapon = 2, Armor = 4, Questitem = 12, Miscellaneous = 15, Profession = 19 },
         ItemQuality = { Poor = 0, Common = 1, Heirloom = 7 },
         ItemWeaponSubclass = { Fishingpole = 20 },
         PlayerInteractionType = { Banker = M.BANKER },
@@ -436,6 +490,7 @@ function Bags:Install()
     _G.UnitClass = function() return "Warrior", "WARRIOR" end
     _G.CreateFrame = function() return self:NewFrame() end
     _G.GetTime = function() return self.time end
+    _G.GetBuildInfo = function() return "", "", "", M.BUILD end
     _G.debugprofilestop = function() return self.time * 1000 end
     _G.date = function() return "" end
     _G.strtrim = helpers.Strtrim
@@ -453,6 +508,7 @@ function Bags:Install()
     }
     self:InstallContainer()
     self:InstallItems()
+    if self.opts.combined then self:InstallCombined() end
     if not self.opts.noButton then
         self.button = self:NewFrame()
         self.blizzardSorts = 0

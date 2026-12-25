@@ -14,7 +14,7 @@ local IDLE_ICON = "Interface\\Icons\\INV_Misc_Bell_01"
 local MIN_SCALE, MAX_SCALE, SCALE_STEP = 0.5, 2, 0.1
 local DEFAULT_POINT = { "TOP", "TOP", 0, -42 } -- on UIParent, until the banner is moved
 local MOVE_HINT = "Drag to move. Scroll to resize."
--- Events that can change whether alerts may show. Some are not on every client: pcall.
+-- Events that can change whether alerts may show. Some are not on every client: see EspiUtils.RegisterEvents.
 local VISIBILITY_EVENTS = {
     "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
     "PLAYER_DEAD", "PLAYER_ALIVE", "PLAYER_UNGHOST",
@@ -25,6 +25,7 @@ local queue = {}      -- every live entry, oldest first: { key, alert, queuedAt,
 local current         -- the entry on screen, nil when none
 local layout          -- EspiUtilsAccountDB.banner, set by Banner.Init
 local unlocked = false
+local dragging = false -- the player is moving the banner
 -- PLAYER_REGEN_DISABLED fires before InCombatLockdown() is true, so combat start is tracked here.
 local combat = false
 local cinematic = false -- a cinematic or movie is playing
@@ -62,6 +63,9 @@ title:SetPoint("TOPLEFT", icon, "TOPRIGHT", 10, 0)
 
 local detail = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 detail:SetPoint("BOTTOMLEFT", icon, "BOTTOMRIGHT", 10, 0)
+detail:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -10, 10) -- long text stays inside the frame
+detail:SetJustifyH("LEFT")
+detail:SetWordWrap(false)
 
 -- Fade in when the banner appears. Hiding stays instant.
 local fade = frame:CreateAnimationGroup()
@@ -167,14 +171,14 @@ local function Pick()
     -- Checked once per Pick, not once per entry.
     local normal, timed = Visibility()
     local preview = CanPreview()
-    if current and current.alert.duration and Allowed(current.alert, normal, timed, preview) then return current end
+    local best, bestRank
     for _, e in ipairs(queue) do
-        if e.alert.duration and Allowed(e.alert, normal, timed, preview) then return e end
+        if Allowed(e.alert, normal, timed, preview) then
+            local rank = (e.alert.duration and 2 or 0) + (e == current and 1 or 0)
+            if not best or rank > bestRank then best, bestRank = e, rank end
+        end
     end
-    if current and Allowed(current.alert, normal, timed, preview) then return current end
-    for _, e in ipairs(queue) do
-        if Allowed(e.alert, normal, timed, preview) then return e end
-    end
+    return best
 end
 
 -- What the frame shows now, so a countdown tick only touches what changed.
@@ -188,6 +192,8 @@ end
 
 function Render()
     if unlocked then
+        -- The alert on screen is covered by the move hint: hold its countdown until locked.
+        if current then PauseTimer(current) end
         wipe(shown) -- the move hint overwrites what the cache describes
         title:SetText("Alerts")
         detail:SetText(MOVE_HINT)
@@ -205,6 +211,8 @@ function Render()
     end
     local alert = entry.alert
     local appeared = entry ~= current or not frame:IsShown()
+    -- The tooltip up now describes the previous alert.
+    if appeared and GameTooltip:IsOwned(frame) then GameTooltip:Hide() end
     current = entry
     SetIfChanged("title", alert.title, title, "SetText")
     SetIfChanged("text", alert.text or "", detail, "SetText")
@@ -217,7 +225,7 @@ function Render()
     end
     if alert.duration and not entry.timer then
         -- First time on screen since it was pushed (a resume after combat isn't).
-        if not entry.startedAt and alert.onShow then xpcall(alert.onShow, geterrorhandler()) end
+        if not entry.startedAt and alert.onShow then EspiUtils.SafeCall(alert.onShow) end
         entry.startedAt = GetTime()
         entry.timer = C_Timer.NewTimer(entry.left or alert.duration, function() Expire(entry) end)
     end
@@ -293,7 +301,7 @@ end
 
 local function Notify(event)
     local canShow = Banner.CanShow()
-    for _, fn in ipairs(listeners) do fn(event, canShow) end
+    for _, fn in ipairs(listeners) do EspiUtils.SafeCall(fn, event, canShow) end
 end
 
 -- Re-evaluate after something that may allow or block alerts changed (a setting, ...).
@@ -349,10 +357,18 @@ local function Resize(delta)
     Place()
 end
 
+local function StopDrag()
+    if not dragging then return end
+    dragging = false
+    frame:StopMovingOrSizing()
+    SavePosition()
+    Place()
+end
+
 local function SetUnlocked(on)
     unlocked = on
     frame:EnableMouseWheel(on)
-    if not on then frame:StopMovingOrSizing() end
+    StopDrag() -- combat can lock the banner in the middle of a drag
     Render()
 end
 
@@ -388,13 +404,12 @@ function Banner.ResetPosition()
 end
 
 frame:SetScript("OnDragStart", function(self)
-    if unlocked then self:StartMoving() end
+    if unlocked then
+        dragging = true
+        self:StartMoving()
+    end
 end)
-frame:SetScript("OnDragStop", function(self)
-    self:StopMovingOrSizing()
-    SavePosition()
-    Place()
-end)
+frame:SetScript("OnDragStop", StopDrag)
 frame:SetScript("OnMouseWheel", function(_, delta)
     if unlocked and layout then Resize(delta) end
 end)
@@ -407,7 +422,7 @@ frame:SetScript("OnMouseUp", function(_, button)
     end
     local entry = current
     if not entry or not entry.alert.duration then return end
-    if button == "RightButton" and entry.alert.onRightClick then entry.alert.onRightClick() end
+    if button == "RightButton" and entry.alert.onRightClick then EspiUtils.SafeCall(entry.alert.onRightClick) end
     Remove(entry)
     Render()
 end)
@@ -447,9 +462,7 @@ function Banner.Init(account)
     Place()
 
     combat = InCombatLockdown() -- after a /reload in combat
-    for _, event in ipairs(VISIBILITY_EVENTS) do
-        pcall(events.RegisterEvent, events, event)
-    end
+    EspiUtils.RegisterEvents(events, VISIBILITY_EVENTS)
     -- Timed reminders wait while AFK.
     pcall(events.RegisterUnitEvent, events, "PLAYER_FLAGS_CHANGED", "player")
 end

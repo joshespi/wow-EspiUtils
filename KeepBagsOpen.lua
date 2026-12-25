@@ -8,7 +8,6 @@ local DEFAULTS = { enabled = true, reagent = true }
 local db                   -- EspiUtilsDB.keep, set by InitKeepBagsOpen
 local pendingUser = false   -- a bag toggle ran; record result next frame
 local batch                 -- bag hides seen since last Process
-local retrying = false
 local reconciling = false
 local bagFrames = {}
 local deferred              -- wanted bags left closed because of combat
@@ -63,6 +62,7 @@ end
 -- Walks TrackedIDs so the tracked-bag rule and open order live in one place.
 -- Returns nil when nothing is missing, the usual case on every bag update.
 local function Missing()
+    if #db.want == 0 then return end
     local list
     for _, id in ipairs(TrackedIDs()) do
         if tContains(db.want, id) and HasSlots(id) and not IsBagOpen(id) then
@@ -75,22 +75,15 @@ end
 
 local Reconcile
 
-local function RetryFire()
-    retrying = false
-    Reconcile()
-end
-
 -- Fallback only, for panels that close without HideUIPanel. The hooks in
 -- HookAll (OnUnblockSignal) are what normally reopen bags once allowed, so
 -- the poll stops after MAX_RETRIES instead of running as long as a panel is up.
 local MAX_RETRIES = 10
 local retryCount = 0
-local function Retry()
-    if retrying or retryCount >= MAX_RETRIES then return end
-    retrying = true
+local RequestRetry = EspiUtils.Debounce(function()
     retryCount = retryCount + 1
-    C_Timer.After(0.5, RetryFire)
-end
+    Reconcile()
+end, 0.5)
 
 -- Wanted bags are closed because the game isn't allowing bags right now.
 local waitingForAllowed = false
@@ -123,7 +116,7 @@ function Reconcile()
     -- Center panels, hidden UI, cinematics: wait until bags are allowed again.
     if list and not Allowed() then
         waitingForAllowed = true
-        Retry()
+        if retryCount < MAX_RETRIES then RequestRetry() end
         return
     end
     waitingForAllowed = false
@@ -131,7 +124,7 @@ function Reconcile()
     if not list then return end
     lastOpened, lastOpenedAt = table.concat(list, ","), GetTime()
     reconciling = true
-    xpcall(OpenList, geterrorhandler(), list)
+    EspiUtils.SafeCall(OpenList, list)
     reconciling = false
 end
 
@@ -393,7 +386,12 @@ end
 
 local function SetReagent(on)
     db.reagent = on and true or false
-    if not db.reagent then
+    if db.reagent then
+        -- One that is open now is kept open too, like the bags open when the module is turned on.
+        if db.enabled and REAGENT_ID and Allowed() and IsBagOpen(REAGENT_ID) and not tContains(db.want, REAGENT_ID) then
+            table.insert(db.want, REAGENT_ID)
+        end
+    else
         -- Stop wanting it; leave it open or closed as it is now.
         for _, list in ipairs({ db.want, deferred or {} }) do
             for i = #list, 1, -1 do
@@ -446,24 +444,29 @@ function EspiUtils.InitKeepBagsOpen(settings)
     EspiUtils.ApplyDefaults(db, DEFAULTS)
     EspiUtils.SubTable(db, "want")
     EspiUtils.SubTable(db, "blocked")
-    HookAll()
     events:RegisterEvent("LOADING_SCREEN_DISABLED")
     events:RegisterEvent("BAG_UPDATE_DELAYED")
     events:RegisterEvent("PLAYER_REGEN_ENABLED")
     events:RegisterEvent(FORBIDDEN)
     events:RegisterEvent("ADDON_ACTION_BLOCKED")
+    HookAll() -- last: hooks can't be removed if something above fails
 end
 
-function EspiUtils.HandleKeepBagsCommand(msg)
-    msg = strtrim(msg or ""):lower()
-    if EspiUtils.HandleToggleCommand(msg, function() return db.enabled end, SetEnabledAndSay, PrintStatus) then
+local USAGE = "[on | off | status | blocked | blocked clear]"
+EspiUtils.Keep.Usage = USAGE
+
+-- action is already lowercased by the /espiutils dispatcher; value is the text after it.
+function EspiUtils.HandleKeepBagsCommand(action, value)
+    local alone = value == "" -- only "blocked" takes a second word
+    if alone and EspiUtils.HandleToggleCommand(action, function() return db.enabled end,
+            SetEnabledAndSay, PrintStatus) then
         return
-    elseif msg == "blocked" then
+    elseif action == "blocked" and alone then
         PrintBlocked()
-    elseif msg == "blocked clear" then
+    elseif action == "blocked" and value:lower() == "clear" then
         EspiUtils.Keep.ClearBlocked()
     else
-        Print("/espiutils keep [on | off | status | blocked | blocked clear]")
+        Print("/espiutils keep " .. USAGE)
         Print("no argument toggles; on keeps the bags open right now")
     end
 end
