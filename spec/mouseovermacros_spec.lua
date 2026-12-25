@@ -116,6 +116,26 @@ describe("MouseoverMacros list", function()
         assert.equal("harm", mo.GetList()[1].kind)
     end)
 
+    it("runs its chat commands", function()
+        local run = addon.HandleMouseoverCommand
+        run("list", "")
+        run("add", "Renew")
+        run("harm", "Smite")
+        run("list", "")
+        run("del", "smite, Heal")
+        run("add", "")
+        assert.same({ "Renew" }, Names())
+        assert.same({
+            "empty. /espiutils mouseover add Spell One, Spell Two",
+            "macros synced: 1 created, 0 updated, 0 removed",
+            "macros synced: 1 created, 0 updated, 0 removed",
+            "Renew (friendly)", "Smite (hostile)",
+            "removed Smite", "not in list: Heal",
+            "macros synced: 0 created, 0 updated, 1 removed",
+            "usage: /espiutils mouseover add Spell One, Spell Two",
+        }, addon.messages)
+    end)
+
     describe("spell links", function()
         local function Link(id, name)
             return ("|cff71d5ff|Hspell:%d:0|h[%s]|h|r"):format(id, name)
@@ -133,6 +153,11 @@ describe("MouseoverMacros list", function()
         it("adds several links and typed names in order", function()
             mo.Add("add", Link(2, "Renew") .. ", " .. Link(1, SEF) .. ", Smite")
             assert.same({ "Renew", SEF, "Smite" }, Names())
+        end)
+
+        it("tells links apart with no comma between them", function()
+            mo.Add("add", Link(2, "Renew") .. Link(1, SEF) .. " " .. Link(2, "Renew"))
+            assert.same({ "Renew", SEF }, Names())
         end)
 
         it("uses the link's text when the client can't name the spell", function()

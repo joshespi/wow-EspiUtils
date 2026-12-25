@@ -160,6 +160,15 @@ local function Supported()
     return false
 end
 
+-- The on/off group settings Classify reads, copied: a change made mid-sort waits for the next one.
+local function CurrentRules()
+    local rules = {}
+    for _, section in ipairs(SECTIONS) do
+        if section.setting then rules[section.setting] = db[section.setting] end
+    end
+    return rules
+end
+
 -- onDone(result, locked): runs when the sort finishes, after the result is logged, with the
 -- result line and the locked-items note (nil when none). Without it the sort stays quiet (the
 -- Clean Up click): chat gets the result only with debug on, and otherwise just the locked note.
@@ -196,12 +205,8 @@ local function Sort(onDone)
         Print("sorting... /espiutils bags stop to cancel")
     end
 
-    local rules = {}
-    for _, section in ipairs(SECTIONS) do
-        if section.setting then rules[section.setting] = db[section.setting] end
-    end
     BagSort.Start({
-        regions = regions, sets = BuildSets(), layout = Plan.SortLayout(db.order), rules = rules,
+        regions = regions, sets = BuildSets(), layout = Plan.SortLayout(db.order), rules = CurrentRules(),
         debug = function() return db.debug end,
         log = Say,
         onStop = Say,
@@ -229,7 +234,7 @@ local function Preview()
     end
 
     local sets = BuildSets()
-    local recs = BagSort.Scan(region, sets, db)
+    local recs = Core.Scan(region, sets, CurrentRules())
     local counts, perSet, total = {}, {}, 0
     for i = 1, region.n do
         local r = recs[i]
@@ -315,6 +320,8 @@ local function Probe()
         { "Enum.BagSlotFlags", Enum and Enum.BagSlotFlags },
         { "Enum.ItemBind", Enum and Enum.ItemBind }, { "Enum.ItemClass", Enum and Enum.ItemClass },
         { "Enum.ItemQuality", Enum and Enum.ItemQuality },
+        { "Enum.BankType", Enum and Enum.BankType },
+        { "Enum.PlayerInteractionType", Enum and Enum.PlayerInteractionType },
         { "ContainerFrameCombinedBags", ContainerFrameCombinedBags },
         { "ContainerFrameSettingsManager", ContainerFrameSettingsManager },
         { "BagItemAutoSortButton", BagItemAutoSortButton },
@@ -399,7 +406,6 @@ local function HookButton(btn)
     end)
 end
 
-
 -- Events --------------------------------------------------------------------
 
 frame:SetScript("OnEvent", function(_, event, arg1)
@@ -436,8 +442,7 @@ function EspiUtils.InitBagRules(settings)
     frame:RegisterEvent("PLAYER_LOGIN")
     frame:RegisterEvent("PLAYER_REGEN_DISABLED")
     -- Only for depositing reagents; not on every client.
-    pcall(frame.RegisterEvent, frame, "PLAYER_INTERACTION_MANAGER_FRAME_SHOW")
-    pcall(frame.RegisterEvent, frame, "PLAYER_INTERACTION_MANAGER_FRAME_HIDE")
+    EspiUtils.RegisterEvents(frame, { "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" })
 end
 
 -- Turns one of the on/off settings in defaults on or off.
@@ -486,10 +491,10 @@ local HELP = {
 }
 
 -- action is already lowercased by the /espiutils dispatcher; words after it are ignored.
-function EspiUtils.HandleBagsCommand(cmd)
-    if cmd == "sort" then
+function EspiUtils.HandleBagsCommand(action)
+    if action == "sort" then
         SortNow()
-    elseif cmd == "stop" then
+    elseif action == "stop" then
         if BagSort.IsRunning() then
             BagSort.Stop("cancelled")
         elseif CancelDepositWait() then
@@ -497,26 +502,26 @@ function EspiUtils.HandleBagsCommand(cmd)
         else
             Print("not sorting")
         end
-    elseif cmd == "preview" then
+    elseif action == "preview" then
         PreviewNow()
-    elseif cmd == "probe" then
+    elseif action == "probe" then
         Probe()
-    elseif cmd == "on" or cmd == "off" then
-        Set("enabled", cmd == "on")
-        Print("Clean Up button override " .. cmd)
-    elseif TOGGLES[cmd] then
-        local section = TOGGLES[cmd]
+    elseif action == "on" or action == "off" then
+        Set("enabled", action == "on")
+        Print("Clean Up button override " .. action)
+    elseif TOGGLES[action] then
+        local section = TOGGLES[action]
         Set(section.setting, not db[section.setting])
         Print(section.desc .. ": " .. EspiUtils.OnOff(db[section.setting]))
-    elseif cmd == "debug" then
+    elseif action == "debug" then
         Set("debug", not db.debug)
         Print("debug " .. EspiUtils.OnOff(db.debug))
-    elseif cmd == "log" then
+    elseif action == "log" then
         local log = db.log
         if #log == 0 then Print("log is empty") end
         for i = math.max(1, #log - LOG_SHOW + 1), #log do Print(log[i]) end
     else
-        if cmd ~= "" and cmd ~= "help" then Print(("unknown command '%s'"):format(cmd)) end
+        if action ~= "" and action ~= "help" then Print(("unknown command '%s'"):format(action)) end
         Print(("override %s, debug %s"):format(EspiUtils.OnOff(db.enabled), EspiUtils.OnOff(db.debug)))
         for _, line in ipairs(HELP) do Print(line) end
     end

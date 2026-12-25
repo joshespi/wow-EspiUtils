@@ -245,9 +245,37 @@ local function Classify(bag, slot, info, sets, general, rules)
     return rec
 end
 
+-- Scan ----------------------------------------------------------------------
+
+-- One record per occupied position; empty positions stay nil (the table has holes).
+-- recs and moved (optional): the previous pass's records and the slots it moved, each with the
+-- key the move should have left there. Only moved slots, slots whose item changed and partial
+-- records are classified again; the rest keep their record with a fresh lock state. The second
+-- return is true when a slot doesn't hold what the last pass left there, or a record was
+-- partial: the region may sort differently now.
+local function Scan(region, sets, rules, recs, moved)
+    recs, moved = recs or {}, moved or {}
+    local changed = false
+    for i = 1, region.n do
+        local s = region.slots[i]
+        local info = C_Container.GetContainerItemInfo(s.bag, s.slot)
+        local old, key = recs[i], SlotKey(info)
+        local expected = moved[s] or (old and old.key or "")
+        if key ~= expected or (old and old.partial) then changed = true end
+        if key == "" then
+            recs[i] = nil
+        elseif old and not moved[s] and not old.partial and old.key == key then
+            old.locked = info.isLocked
+        else
+            recs[i] = Classify(s.bag, s.slot, info, sets, region.general, rules)
+        end
+    end
+    return recs, changed
+end
+
 EspiUtils.BagRulesCore = {
     BuildSets = BuildSets,
     StaticInfo = StaticInfo,
     SlotKey = SlotKey,
-    Classify = Classify,
+    Scan = Scan,
 }

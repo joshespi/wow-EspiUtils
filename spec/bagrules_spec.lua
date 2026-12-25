@@ -803,12 +803,48 @@ describe("bag sort", function()
         assert.is_truthy(LastLog():find("sorted", 1, true))
     end)
 
+    describe("chat commands", function()
+        before_each(function() Setup({ slots = { [0] = 1 } }) end)
+
+        it("a group word flips that group's setting and says so", function()
+            local was = db.junk
+            addon.HandleBagsCommand("junk")
+            assert.are.equal(not was, db.junk)
+            addon.HandleBagsCommand("junk")
+            assert.are.equal(was, db.junk)
+            assert.are.equal(2, #addon.messages)
+            assert.is_truthy(addon.messages[1]:find(": " .. addon.OnOff(not was), 1, true))
+        end)
+
+        it("debug flips debug output", function()
+            addon.HandleBagsCommand("debug")
+            assert.is_true(db.debug)
+            assert.are.same({ "debug " .. addon.OnOff(true) }, addon.messages)
+        end)
+
+        it("log prints the saved lines, or says it is empty", function()
+            addon.HandleBagsCommand("log")
+            assert.are.same({ "log is empty" }, addon.messages)
+            db.log[1], db.log[2] = "one", "two"
+            addon.HandleBagsCommand("log")
+            assert.are.same({ "log is empty", "one", "two" }, addon.messages)
+        end)
+
+        it("an unknown word is named before the help, help itself is not", function()
+            addon.HandleBagsCommand("bogus")
+            assert.are.equal("unknown command 'bogus'", addon.messages[1])
+            local lines = #addon.messages
+            addon.HandleBagsCommand("help")
+            assert.are.equal(lines + lines - 1, #addon.messages)
+        end)
+    end)
+
     describe("probe", function()
         it("lists each missing API, then how many, in chat and the log", function()
             Setup({ slots = { [0] = 1 } })
             addon.HandleBagsCommand("probe")
             local want = { "MISSING ContainerFrameCombinedBags", "MISSING ContainerFrameSettingsManager",
-                "probe on interface 120000: 2 of 32 missing" }
+                "probe on interface 120000: 2 of 34 missing" }
             assert.are.same(want, addon.messages)
             assert.are.same(want, db.log)
         end)
@@ -816,7 +852,7 @@ describe("bag sort", function()
         it("reports only the count when nothing is missing", function()
             Setup({ slots = { [0] = 1 }, combined = true })
             addon.HandleBagsCommand("probe")
-            assert.are.same({ "probe on interface 120000: 0 of 32 missing" }, addon.messages)
+            assert.are.same({ "probe on interface 120000: 0 of 34 missing" }, addon.messages)
         end)
     end)
 

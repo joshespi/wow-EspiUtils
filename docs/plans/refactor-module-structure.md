@@ -66,3 +66,12 @@ Each depends on client behavior that could not be confirmed from the code. Check
   - `Core.lua`, `BagTooltipMatches`: a tooltip that has its name but not yet its "Use:" text still counts as loaded, and the answer is kept for the session. After a fresh login with only Well Fed food in the bags, check that the reminder appears. If not, wait for `C_Item.IsItemDataCachedByID` and `C_Spell.IsSpellDataCached`.
 - **Door**: two-way.
 - **Suggested scope**: one fix and one spec per confirmed item.
+
+## 11. Craft list rows act on a recipe, not a row number
+
+- **Why**: a craft list row acts on whatever entry is at its index when clicked. Redraws are debounced by 0.1 s, so a second quick click on "x" removes the next recipe, not the one shown. To limit this, `Materials.lua` has to know about the panel's text-box focus (`CommitTyping`, `OnListChanged`).
+- **Where**: `RenderList`, `CommitBox`, `StepButtonClick`, `CommitFocusedBox`, `ListChanged` and the row pool in `MaterialsPanel.lua`; `SetEntryCount`, `RemoveEntry`, `AddToList`, `ClearList` and `model` in `Materials.lua`.
+- **Proposed approach**: store `row.recipeID` in `RenderList` and pass it to `model.SetCount` and `model.Remove`, which look the entry up and do nothing when it is gone. Recipe IDs are already unique in the list. The commit before remove and clear can then go; keep it before add and before - / +, which change a count that may be mid-edit. Keep the redraw in combat, so the list doesn't look stale.
+- **Door**: two-way.
+- **Risks / open questions**: none known. A count typed in a row that has since been reused must go to the recipe it was typed for.
+- **Suggested scope**: in: the panel, the model, their specs, the model description at the top of `MaterialsPanel.lua`. Out: the saved list's shape.

@@ -21,13 +21,15 @@ describe("TimedReminders", function()
     end
 
     before_each(function()
-        restore = helpers.SaveGlobals({ "C_Timer", "GetTime", "GetServerTime", "CopyTable" })
+        restore = helpers.SaveGlobals({ "C_Timer", "GetTime", "GetServerTime", "CopyTable", "CreateFrame" })
         delays, pushed, dismissed = {}, {}, {}
         UseClock(1000)
         addon = helpers.FakeAddon({ Banner = {
             Push = function(alert) pushed[#pushed + 1] = alert end,
             Dismiss = function(key) dismissed[#dismissed + 1] = key end,
         } })
+        _G.CreateFrame = helpers.FakeEvents().CreateFrame
+        assert(loadfile("Reminder.lua"))("EspiUtils", addon)
         assert(loadfile("TimedReminders.lua"))("EspiUtils", addon)
     end)
     after_each(function() restore() end)
@@ -91,6 +93,22 @@ describe("TimedReminders", function()
         local settings = { timedReminders = { water = { minutes = 0 } } }
         addon.InitializeTimedReminders(settings.timedReminders)
         assert.equal(25, settings.timedReminders.water.minutes)
+    end)
+
+    it("runs its chat commands", function()
+        addon.InitializeTimedReminders({ water = { enabled = true, minutes = 10 } })
+        addon.HandleTimedReminderCommand("water", "interval", "30")
+        addon.HandleTimedReminderCommand("water", "interval", "181")
+        assert.equal(30, addon.Timed.Get("water").minutes)
+        addon.HandleTimedReminderCommand("water", "off", "")
+        assert.is_false(addon.Timed.Get("water").enabled)
+        addon.HandleTimedReminderCommand("water", "status", "")
+        assert.same({
+            "Water interval set to 30 min.",
+            "Enter a whole number from 1 to 180 minutes.",
+            "Water reminders disabled.",
+            "Water reminders disabled. Interval: 30 min.",
+        }, addon.messages)
     end)
 
     describe("over time", function()

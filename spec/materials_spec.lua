@@ -10,7 +10,7 @@ local PLAYER_PROF = 1
 -- opts: recipes (outputItemID -> index entry), top (reagents of recipe 1 as { {id, qty, otherRanks} }),
 -- reagents (recipeID -> reagents as { {id, qty, otherRanks} }, for recipes other than 1),
 -- owned (itemID -> count), names (itemID -> name), settings (overrides for the materials db),
--- profession (what the open profession reports), recipeName (replaces the recipe name source)
+-- yields (recipeID -> { yield, varies } of a listed recipe), profession (what the open profession reports), recipeName (replaces the recipe name source)
 local function Setup(opts)
     local owned = opts.owned or {}
     local names = opts.names or {}
@@ -30,7 +30,10 @@ local function Setup(opts)
         recipes = opts.recipes or {},
         settings = settings,
         profession = opts.profession or PLAYER_PROF,
-        reagents = function(id) return byRecipe[id] end,
+        reagents = function(id)
+            local yield = opts.yields and opts.yields[id] or {}
+            return byRecipe[id], yield[1], yield[2]
+        end,
         recipeName = opts.recipeName or function(id) return "Recipe " .. id end,
         owned = function(id) return owned[id] or 0 end,
         itemName = function(id) return names[id] or ("item:" .. id) end,
@@ -323,6 +326,17 @@ describe("Materials Compute", function()
         })
         assert.is_true(t.Compute(1, 1).varies)
         assert.is_false(BoltSetup().Compute(1, 1).varies)
+    end)
+
+    it("flags varies for a listed recipe only when it is in the breakdown", function()
+        local t = Setup({
+            reagents = { [2] = { { THREAD, 1 } }, [3] = {} },
+            yields = { [2] = { 2, true }, [3] = { 2, true } },
+            top = { { BOLT, 5 } },
+        })
+        local fixed, varying, unreadable = { recipeID = 1, count = 1 }, { recipeID = 2, count = 1 }, { recipeID = 3, count = 1 }
+        assert.is_true(t.ComputeList({ fixed, varying }).varies)
+        assert.is_false(t.ComputeList({ fixed, unreadable }).varies)
     end)
 end)
 

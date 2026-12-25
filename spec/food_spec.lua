@@ -196,6 +196,21 @@ describe("Food Evaluate", function()
             assert.are.equal("Food buff missing", (options.evaluate()))
         end)
 
+        it("remembers the food it found past one whose tooltip hasn't loaded", function()
+            aura = nil
+            local reads = 0
+            food.NumSlots = function() return 2 end
+            _G.C_Container.GetContainerItemID = function(_, slot) return slot end
+            food.BagTooltipMatches = function(_, slot)
+                reads = reads + 1
+                if slot == 2 then return true end
+            end
+            assert.are.equal("Food buff missing", (options.evaluate()))
+            assert.are.equal(2, reads)
+            assert.are.equal("Food buff missing", (options.evaluate()))
+            assert.are.equal(2, reads)
+        end)
+
         it("shows nothing and doesn't recheck for food that can't give the buff", function()
             Missing()
             grants = false
@@ -240,6 +255,24 @@ describe("Food Evaluate", function()
             assert.same({}, pushed)
             clock.Advance(0.5)
             assert.same({ "Food buff missing" }, pushed)
+        end)
+
+        it("rescans the bags only when the food it found has moved or gone", function()
+            local scans = 0
+            _G.IsPlayerInWorld = function() return true end
+            _G.C_Item.GetItemInfoInstant = function()
+                scans = scans + 1
+                return nil, nil, nil, nil, nil, 0, 5
+            end
+            Missing()
+            events.Fire("PLAYER_UPDATE_RESTING")
+            assert.same({ "Food buff missing" }, pushed)
+            assert.equals(1, scans)
+            events.Fire("BAG_UPDATE_DELAYED")
+            assert.equals(1, scans)
+            bagItem = bagItem + 1
+            events.Fire("BAG_UPDATE_DELAYED")
+            assert.equals(2, scans)
         end)
 
         it("still starts on a client that raises an error for an unknown event", function()

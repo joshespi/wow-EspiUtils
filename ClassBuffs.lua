@@ -250,6 +250,8 @@ end
 -- Whether a UNIT_AURA payload can touch a tracked buff on unit. Without one (older clients),
 -- or when a field is hidden, every event counts.
 local function AuraEventMatters(unit, info)
+    -- A member with no cache is out of reach (GROUP_RECHECK looks again) or due a scan already.
+    if unit ~= "player" and not cache[unit] then return false end
     if not info or info.isFullUpdate or not cache[unit] then return true end
     if info.addedAuras then
         local names = TrackedNames()
@@ -265,7 +267,7 @@ end
 -- gone or "expiring" for the one with the least time left (remaining) within lead; entry
 -- is that buff and unit the one it is on or missing from. nextCheck is how long until the
 -- next buff comes within lead. No event says when a member comes into reach or leaves it, so
--- it is at most GROUP_RECHECK in a group (not for "mine" buffs, which are never missing).
+-- it is at most GROUP_RECHECK in a group.
 -- state is nil when all is well or the client won't say.
 local function GetRebuffState(lead)
     if EspiUtils.AurasSecret() then return end
@@ -281,7 +283,7 @@ local function GetRebuffState(lead)
             if entry.target == "group" then
                 if not reachable then
                     reachable = ReachableUnits()
-                    if #groupUnits > 1 and not entry.mine then recheck = GROUP_RECHECK end
+                    if #groupUnits > 1 then recheck = GROUP_RECHECK end
                 end
                 units = entry.manaOnly and ManaUnits(reachable) or reachable
             end
@@ -437,8 +439,8 @@ end
 
 -- store: EspiUtilsDB.rebuff.
 function EspiUtils.InitializeRebuff(store)
-    local supported
-    settings, supported = EspiUtils.Rebuff.Load(store)
+    settings = store
+    local supported = EspiUtils.Rebuff.Load(store)
     buffs = supported and CLASS_BUFFS[EspiUtils.PlayerClass] or nil
     if not buffs then return end
 

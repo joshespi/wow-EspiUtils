@@ -259,15 +259,15 @@ describe("Reminder", function()
             _G.C_UnitAuras = { GetAuraDataBySpellName = function() end }
         end)
 
-        it("loads the settings under its key, replacing a bad lead", function()
+        it("fixes a bad lead in place", function()
             for _, lead in ipairs({ -1, 1.5, 601, "5" }) do
-                local store = { rebuff = { enabled = false, lead = lead } }
-                local settings, supported = api.Load(store.rebuff)
-                assert.equals(store.rebuff, settings)
-                assert.same({ enabled = false, hideResting = true, lead = 120 }, settings)
-                assert.is_true(supported)
+                local store = { enabled = false, lead = lead }
+                assert.is_true(api.Load(store))
+                assert.same({ enabled = false, hideResting = true, lead = 120 }, store)
             end
-            assert.equals(600, (api.Load({ lead = 600 })).lead)
+            local store = { lead = 600 }
+            api.Load(store)
+            assert.equals(600, store.lead)
         end)
 
         it("still loads the settings when an aura API is missing", function()
@@ -275,9 +275,9 @@ describe("Reminder", function()
                 local was = _G[name]
                 for _, value in ipairs({ false, {} }) do
                     _G[name] = value or nil
-                    local settings, supported = api.Load({})
-                    assert.same(DEFAULTS, settings)
-                    assert.is_false(supported)
+                    local store = {}
+                    assert.is_false(api.Load(store))
+                    assert.same(DEFAULTS, store)
                 end
                 _G[name] = was
             end

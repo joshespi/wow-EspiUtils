@@ -37,7 +37,7 @@ local function NewContent(page, title)
 end
 
 -- A text box at x, y on parent that drops focus on Escape.
-local function NewEditBox(parent, width, x, y)
+local function PlaceEditBox(parent, width, x, y)
     local box = EspiUtils.NewEditBox(parent, width, 20)
     box:SetPoint("TOPLEFT", x, y)
     return box
@@ -113,7 +113,7 @@ local function AddNumber(panel, label, min, max, get, set)
     local text = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
     text:SetPoint("TOPLEFT", 16, panel.y - 4)
     text:SetText(label)
-    local box = NewEditBox(panel, 50, 280, panel.y)
+    local box = PlaceEditBox(panel, 50, 280, panel.y)
     box:SetNumeric(true)
     box:SetMaxLetters(4)
     local function refresh() box:SetText(tostring(get() or "")) end
@@ -136,7 +136,7 @@ end
 
 -- A read-only box that selects its text on focus so it can be copied.
 local function AddCopyBox(panel, value, width)
-    local box = NewEditBox(panel, width, 22, panel.y)
+    local box = PlaceEditBox(panel, width, 22, panel.y)
     local function reset() box:SetText(value) box:HighlightText() end
     box:SetScript("OnEditFocusGained", reset)
     box:SetScript("OnTextChanged", function(_, user) if user then reset() end end)
@@ -180,7 +180,7 @@ EspiUtils.OptionsKit = {
     PAGE_WIDTH = PAGE_WIDTH,
     RefreshPanel = RefreshPanel,
     NewContent = NewContent,
-    NewEditBox = NewEditBox,
+    PlaceEditBox = PlaceEditBox,
     AddNote = AddNote,
     AddHeader = AddHeader,
     Tooltip = Tooltip,

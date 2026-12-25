@@ -169,7 +169,7 @@ local function Setup(opts)
             return function() w.clock.C_Timer.After(delay or 0, fn) end
         end,
         AfterCombat = function(_, fn) w.afterCombat = fn end,
-        WhenFrame = function() w.frames = w.frames + 1 end,
+        WhenFrame = function(_, _, attach) w.frames, w.attach = w.frames + 1, attach end,
     })
     w.messages = addon.messages
     function w.clearMessages()
@@ -181,6 +181,8 @@ local function Setup(opts)
     w.settings = { questSort = { enabled = opts.enabled or false, order = opts.order or "asc" } }
     addon.InitializeQuestSort(w.settings.questSort)
     w.qs = addon.QuestSort
+    w.command = function(action, value) addon.HandleQuestSortCommand(action, value or "") end
+    w.addon = addon
     w.db = w.settings.questSort
     w.setupMessages = #w.messages
     w.clearMessages() -- drop anything printed during setup
@@ -958,6 +960,66 @@ describe("QuestSort manual actions", function()
             assert.same({ 2, 1 }, w.watches)
         end)
     end
+end)
+
+describe("QuestSort commands", function()
+    local w
+    before_each(function() w = Setup({ log = { Q(1, 20), Q(2, 10) }, watches = { 1, 2 } }) end)
+    after_each(function() w.restore() end)
+
+    it("order low and high set the direction, whatever the case", function()
+        w.command("order", "HIGH")
+        assert.equal("desc", w.db.order)
+        w.command("order", "low")
+        assert.equal("asc", w.db.order)
+    end)
+
+    it("order alone flips the direction", function()
+        w.command("order")
+        assert.equal("desc", w.db.order)
+        w.command("order")
+        assert.equal("asc", w.db.order)
+    end)
+
+    it("an unknown order prints the usage and changes nothing", function()
+        w.command("order", "sideways")
+        assert.equal("asc", w.db.order)
+        assert.is_truthy(w.last():find(w.qs.Usage, 1, true))
+    end)
+
+    it("no argument toggles sorting", function()
+        w.command("")
+        assert.is_true(w.db.enabled)
+        assert.same({ 2, 1 }, w.watches)
+        w.command("")
+        assert.is_false(w.db.enabled)
+    end)
+
+    it("sort sorts once, even while sorting is off", function()
+        w.command("sort")
+        assert.is_false(w.db.enabled)
+        assert.same({ 2, 1 }, w.watches)
+    end)
+
+    it("the tracker button sorts on a left-click and tracks only easy quests on a right-click", function()
+        local ui = helpers.FakeUI()
+        local New = ui.New
+        function ui.New(...)
+            local widget = New(...)
+            widget.GetFrameLevel = function() return 1 end
+            widget.SetFrameLevel, widget.RegisterForClicks = function() end, function() end
+            return widget
+        end
+        _G.CreateFrame = ui.CreateFrame
+        w.addon.SetTooltip = function() end
+        w.attach(ui.CreateFrame("Frame"))
+        local button = ui.Find({ kind = "Button", text = "Sort" })[1]
+        button:Fire("OnClick", "LeftButton")
+        assert.same({ 2, 1 }, w.watches)
+        assert.is_truthy(w.last():find("Dungeon and raid quests left out", 1, true))
+        button:Fire("OnClick", "RightButton")
+        assert.equal("already tracking those quests.", w.last())
+    end)
 end)
 
 -- The decision alone, on plain tables.

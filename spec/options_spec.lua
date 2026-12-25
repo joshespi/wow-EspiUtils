@@ -161,6 +161,93 @@ describe("settings pages", function()
         assert.same({ "Expiry warning (seconds, 0 = missing only): Whole number from 0 to 600." }, addon.messages)
     end)
 
+    describe("built with every module ready", function()
+        local calls
+
+        -- A module whose functions record their name and arguments in calls.
+        local function Recorder(name, settings, extra)
+            local module = { GetSettings = function() return settings end }
+            for key, value in pairs(extra or {}) do module[key] = value end
+            return setmetatable(module, { __index = function(_, key)
+                return function(...)
+                    calls[#calls + 1] = { name .. "." .. key, ... }
+                    return true
+                end
+            end })
+        end
+
+        before_each(function()
+            calls = {}
+            FakeFood()
+            addon.Rebuff = Recorder("Rebuff", { enabled = true, hideResting = true, lead = 120 },
+                { MAX_LEAD = 600, HasBuffs = function() return true end })
+            addon.Timed = Recorder("Timed", nil, {
+                MAX_MINUTES = 180,
+                List = function() return { { command = "water", title = "Drink water" } } end,
+                Get = function() return { enabled = true, minutes = 25 } end,
+            })
+            addon.Keep = Recorder("Keep", { enabled = true, reagent = true }, { HasReagentBag = true })
+            addon.QuestSort = Recorder("QuestSort", { enabled = false, order = "desc" })
+            addon.Materials = Recorder("Materials", { enabled = true, showPanel = true })
+            addon.Bewsh = Recorder("Bewsh", { enabled = false }, { Story = "Story." })
+            addon.General = Recorder("General", { sound = true })
+            addon.MinimapButton = Recorder("MinimapButton", { hide = false })
+            addon.Banner = Recorder("Banner")
+            for _, key in ipairs({ "rebuff", "timed", "keep", "quests", "materials", "bewsh", "minimap" }) do
+                addon.ready[key] = true
+            end
+            addon.InitializeOptions()
+        end)
+
+        -- Shows the page called title and returns its widgets of a kind.
+        local function Show(title, kind)
+            local before, found = #ui.created, {}
+            pages[title]:Fire("OnShow")
+            for i = before + 1, #ui.created do
+                if ui.created[i].kind == kind then found[#found + 1] = ui.created[i] end
+            end
+            return found
+        end
+
+        local function Click(check, on)
+            check:SetChecked(on)
+            check:Fire("OnClick")
+            return calls[#calls]
+        end
+
+        it("ticks each page's checks from the saved settings", function()
+            for title, expected in pairs({
+                ["Class Rebuff"] = { true, true },
+                ["Timed Reminders"] = { true },
+                ["Keep Bags Open"] = { true, true },
+                ["Quest Tracker"] = { false, true },
+                ["Raw Materials"] = { true, true, false, false, false },
+                ["Boosh (Level Up)"] = { false, false, false },
+                ["Espi Utils"] = { true, false, false, false, true },
+            }) do
+                local ticked = {}
+                for i, check in ipairs(Show(title, "CheckButton")) do ticked[i] = check:GetChecked() end
+                assert.same(expected, ticked, title)
+            end
+        end)
+
+        it("passes a click on a check to its module", function()
+            assert.same({ "Timed.SetEnabled", "water", false }, Click(Show("Timed Reminders", "CheckButton")[1], false))
+            assert.same({ "Keep.SetReagent", false }, Click(Show("Keep Bags Open", "CheckButton")[2], false))
+            assert.same({ "QuestSort.SetOrder", "asc" }, Click(Show("Quest Tracker", "CheckButton")[2], false))
+            assert.same({ "Materials.Set", "countBank", true }, Click(Show("Raw Materials", "CheckButton")[3], true))
+            assert.same({ "Bewsh.Set", "guild", true }, Click(Show("Boosh (Level Up)", "CheckButton")[2], true))
+            local main = Show("Espi Utils", "CheckButton")
+            assert.same({ "General.Set", "hideMounted", true }, Click(main[2], true))
+            assert.same({ "MinimapButton.SetShown", false }, Click(main[5], false))
+        end)
+
+        it("says so when the class has no tracked buffs", function()
+            addon.Rebuff.HasBuffs = function() return false end
+            assert.same({}, Show("Class Rebuff", "CheckButton"))
+        end)
+    end)
+
     it("refuses to open in combat", function()
         addon.InitializeOptions()
         inCombat = true

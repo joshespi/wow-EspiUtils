@@ -1,5 +1,6 @@
--- Section order, the sort comparison and the move planners for the bag sort. No game API and no
--- saved settings: everything comes in as an argument. Loads before the other bag files (see the TOC).
+-- Section order, the sort comparison and the move planners for the bag sort, and where a section
+-- dragged on the settings page lands. No game API and no saved settings: everything comes in as an
+-- argument. Loads before the other bag files (see the TOC).
 
 local _, EspiUtils = ...
 
@@ -336,7 +337,6 @@ EspiUtils.BagPlan = {
     SortLayout = SortLayout,
     BagDropPosition = BagDropPosition,
     Key = Key,
-    Compare = Compare,
     BuildDesired = BuildDesired,
     PlanMerges = PlanMerges,
     PlanFills = PlanFills,

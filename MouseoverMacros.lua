@@ -233,16 +233,20 @@ end
 
 -- Stands in for a comma inside a spell link's name while the text is split.
 local LINK_COMMA = "\1"
+-- Put around each link's name, so links with only spaces between them can be told apart.
+local LINK_EDGE = "\2"
 
--- text with each spell link replaced by the spell's name, its commas as LINK_COMMA.
+-- text with each spell link replaced by the spell's name, its commas as LINK_COMMA. A comma goes
+-- between links that have none.
 local function unlinkSpells(text)
     local count
     text, count = text:gsub("|Hspell:(%d+)[^|]*|h%[?(.-)%]?|h", function(id, shown)
-        return ((C_Spell.GetSpellName(tonumber(id)) or shown):gsub(",", LINK_COMMA))
+        return LINK_EDGE .. (C_Spell.GetSpellName(tonumber(id)) or shown):gsub(",", LINK_COMMA) .. LINK_EDGE
     end)
     if count == 0 then return text end
     -- the link's colour codes
-    return (text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|cn[^:]*:", ""):gsub("|r", ""))
+    text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|cn[^:]*:", ""):gsub("|r", "")
+    return (text:gsub(LINK_EDGE .. "%s*" .. LINK_EDGE, ","):gsub(LINK_EDGE, ""))
 end
 
 -- The comma-separated spell names in text, trimmed, blanks left out. Text that is one spell's
@@ -350,14 +354,14 @@ end
 
 -- action is already lowercased by the /espiutils dispatcher; value is the text after it, the
 -- spell names with their case kept.
-function EspiUtils.HandleMouseoverCommand(cmd, value)
-    if KIND[cmd] then
-        add(cmd, value)
-    elseif cmd == "del" or cmd == "remove" then
+function EspiUtils.HandleMouseoverCommand(action, value)
+    if KIND[action] then
+        add(action, value)
+    elseif action == "del" or action == "remove" then
         remove(value)
-    elseif cmd == "list" then
+    elseif action == "list" then
         list()
-    elseif cmd == "sync" then
+    elseif action == "sync" then
         requestSync(true)
     else
         help()

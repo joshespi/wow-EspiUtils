@@ -137,13 +137,13 @@ local function ComputeList(src, entries)
     local result = { entries = {}, raw = {} }
     -- Ranks are gathered before anything is counted: a recipe saved without them may share a
     -- reagent with one that has them.
-    local reagentsOf, yieldOf = {}, {}
+    local reagentsOf, yieldOf, variesOf = {}, {}, {}
     for _, entry in ipairs(entries) do
         local reagents, yield, varies = src.reagents(entry.recipeID)
         yield = yield or 1
         reagentsOf[entry.recipeID], yieldOf[entry.recipeID] = reagents, yield
         -- A yield of 1 isn't shown, so there is no minimum to explain.
-        if varies and yield > 1 then ctx.varies = true end
+        variesOf[entry.recipeID] = varies and yield > 1
         NoteRanks(ctx.ranks, reagents or {})
     end
     for _, recipe in pairs(src.recipes) do NoteRanks(ctx.ranks, recipe.reagents or {}) end
@@ -151,6 +151,7 @@ local function ComputeList(src, entries)
         local id = entry.recipeID
         local reagents = reagentsOf[id]
         if reagents and #reagents > 0 then
+            if variesOf[id] then ctx.varies = true end
             for _, reagent in ipairs(reagents) do
                 Expand(reagent.id, reagent.qty * entry.count, ctx, id, {}, 1)
             end

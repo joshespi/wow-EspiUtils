@@ -46,6 +46,15 @@ describe("Core", function()
         Fire("ADDON_LOADED", name)
     end
 
+    it("RegisterEvents skips an event the client doesn't have", function()
+        events.unknown.GONE_EVENT = true
+        local frame = _G.CreateFrame("Frame")
+        addon.RegisterEvents(frame, { "FIRST_EVENT", "GONE_EVENT", "LAST_EVENT" })
+        assert.is_true(frame.registered.FIRST_EVENT)
+        assert.is_nil(frame.registered.GONE_EVENT)
+        assert.is_true(frame.registered.LAST_EVENT)
+    end)
+
     describe("AfterCombat", function()
         it("runs at once out of combat", function()
             local runs = 0

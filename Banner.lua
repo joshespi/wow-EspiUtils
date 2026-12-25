@@ -14,7 +14,7 @@ local IDLE_ICON = "Interface\\Icons\\INV_Misc_Bell_01"
 local MIN_SCALE, MAX_SCALE, SCALE_STEP = 0.5, 2, 0.1
 local DEFAULT_POINT = { "TOP", "TOP", 0, -42 } -- on UIParent, until the banner is moved
 local MOVE_HINT = "Drag to move. Scroll to resize."
--- Events that can change whether alerts may show. Some are not on every client: pcall.
+-- Events that can change whether alerts may show. Some are not on every client: see EspiUtils.RegisterEvents.
 local VISIBILITY_EVENTS = {
     "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
     "PLAYER_DEAD", "PLAYER_ALIVE", "PLAYER_UNGHOST",
@@ -462,9 +462,7 @@ function Banner.Init(account)
     Place()
 
     combat = InCombatLockdown() -- after a /reload in combat
-    for _, event in ipairs(VISIBILITY_EVENTS) do
-        pcall(events.RegisterEvent, events, event)
-    end
+    EspiUtils.RegisterEvents(events, VISIBILITY_EVENTS)
     -- Timed reminders wait while AFK.
     pcall(events.RegisterUnitEvent, events, "PLAYER_FLAGS_CHANGED", "player")
 end

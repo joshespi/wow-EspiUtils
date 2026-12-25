@@ -115,7 +115,7 @@ Each module's init gets only its own table from the two below. The module list i
 | `schema` | number of character migrations that have run |
 | `food` | `{ enabled, hideResting, lead }` |
 | `rebuff` | `{ enabled, hideResting, lead }` |
-| `timedReminders.<posture\|water\|standup>` | `{ enabled, minutes, lastShown }` (`lastShown` is a server time in seconds) |
+| `timedReminders.<posture\|water\|standup>` | `{ enabled, minutes, lastShown }` (`lastShown` is the server time in seconds the interval counts from: when the alert last appeared or the interval restarted, or, after a snooze, the time that makes the next one due 5 minutes later) |
 | `keep` | `{ enabled, reagent, want, blocked }` |
 | `questSort` | `{ enabled, order }` |
 | `materials` | `{ enabled, showPanel, countBank, useIntermediates, expandOthers, recipes, list }` |
@@ -189,7 +189,7 @@ Per module, what happens when an API is missing:
 |---|---|---|
 | Banner | none | `IsMounted`, `UnitIsAFK`: those checks are skipped. Visibility events registered under `pcall`, so absent events are skipped |
 | Food | `C_Spell.GetSpellName`, `C_UnitAuras.GetAuraDataBySpellName`: reminder never shows | `UnitOnTaxi`, `IsSwimming`: that quiet rule is skipped. Tooltip API (`C_TooltipInfo.GetBagItem`): any Consumable/Food & Drink item counts as Well Fed food. Item enums fall back to raw IDs (0, 5). `PLAYER_CONTROL_*` events under `pcall` |
-| Rebuff | same two APIs, and a class with tracked buffs; else off and `test` is blocked | `IsPlayerSpell` or `IsSpellKnown` (either); `UnitInRange` (missing or a secret result means the member counts as in range); `UNIT_AURA` payload (missing means every event rescans); `C_Spell.GetSpellTexture` (default icon); `IsInRaid`/`IsInGroup` |
+| Rebuff | same two APIs, and a class with tracked buffs; else off and `test` is blocked | `C_SpellBook.IsSpellKnown`, `IsPlayerSpell` or `IsSpellKnown` (any one); `UnitPowerMax` (missing or secret: `UnitPowerType` decides who uses mana); `UnitInRange` (missing or a secret result means the member counts as in range); `UNIT_AURA` payload (missing means every event rescans); `C_Spell.GetSpellTexture` (default icon); `IsInRaid`/`IsInGroup` |
 | Timed reminders | `C_Timer` only | `UnitIsAFK` |
 | Boosh | none | `C_ChatInfo.SendChatMessage` else `SendChatMessage`; `C_ChatInfo.InChatMessagingLockdown` (missing means chat is never locked); `LE_PARTY_CATEGORY_INSTANCE` (missing means no instance chat) |
 | Minimap button | none | shown on every client, no compartment needed. Addon compartment entry is retail only (TOC fields) |
@@ -228,7 +228,7 @@ Stays quiet when:
 - On a flight path (`UnitOnTaxi`).
 - Swimming (`IsSwimming`) and the reminder is due. Not due and swimming has no effect. It rechecks every second and returns once out of the water if still due.
 - Auras are secret, or the buff has a secret expiration, or the Well Fed spell name has not loaded yet.
-- No food in the bags that can give Well Fed (this covers both the countdown and the missing-buff reminder). Only items of class Consumable, subclass Food & Drink whose tooltip mentions the localized Well Fed name qualify; plain food and water do not. An item whose tooltip has not loaded is skipped and rechecked after 1 second while the reminder is due; only certain answers are cached. Per-item answers are cached for the session. A buff with no expiration time counts as active.
+- No food in the bags that can give Well Fed (this covers both the countdown and the missing-buff reminder). Only items of class Consumable, subclass Food & Drink whose tooltip mentions the localized Well Fed name qualify; plain food and water do not. An item whose tooltip has not loaded is skipped and rechecked after 1 second while the reminder is due, unless other food qualifies; "no food" is only cached once every tooltip has loaded. Per-item answers are cached for the session. A buff with no expiration time counts as active.
 - The buff is active with more than `lead` seconds left.
 
 Events: bag changes rescan only if the food last found moved or is gone. `UNIT_AURA` (player) is registered only while enabled and out of combat. Restriction changes hide, then re-evaluate next frame.
@@ -328,8 +328,8 @@ Purpose: custom bag sort behind the Clean Up button, with orderable groups.
 Only `BagRules.lua` reads the saved settings; the other files get what they need passed in.
 
 - `BagPlan.lua`: groups, group order, the sort comparison and the planners for merges, fills and swaps. No game API.
-- `BagRulesCore.lua`: reads items and equipment sets, and picks each item's group.
-- `BagSort.lua`: the move engine. Scans the bags, sends the planned moves step by step, and reports the result.
+- `BagRulesCore.lua`: scans the bags, reads items and equipment sets, and picks each item's group.
+- `BagSort.lua`: the move engine. Sends the planned moves step by step, and reports the result.
 - `BagRules.lua`: settings, log, which slots to sort and in what order, preview, probe, bank deposit, the button and commands.
 
 Settings (`EspiUtilsAccountDB.bags`):
@@ -415,7 +415,7 @@ Commands: `/espiutils quests [on | off | status | sort | keepeasy | order [low |
 
 Behavior:
 
-- Automatic sort: only while enabled; runs after `QUEST_ACCEPTED`, `QUEST_WATCH_LIST_CHANGED`, `PLAYER_ENTERING_WORLD` and `PLAYER_LEVEL_UP` (sorted 1 s later, so scaled levels have updated); events registered only while enabled. Debounced. It reorders the quests already tracked and never adds or removes any. Only quests out of place are untracked and re-added. Turning sorting off leaves the current order.
+- Automatic sort: only while enabled; runs after `QUEST_ACCEPTED`, `QUEST_WATCH_LIST_CHANGED`, `PLAYER_ENTERING_WORLD` and `PLAYER_LEVEL_UP` (sorted 1 s later, so scaled levels have updated); events registered only while enabled. Debounced. It reorders the quests already tracked and never adds or removes any. Quests already in order at the top stay; the rest are untracked and re-added, as the client can only add to the end. Turning sorting off leaves the current order.
 - Ties sort by title, then quest ID.
 - Automatic sort waits for the end of combat. `sort` and `keepeasy` and the buttons print "can't change the tracker in combat." and do nothing.
 - Waypoint: if a reorder moves the super-tracked quest, its waypoint is put back on the next frame, or after combat. Not if the quest is no longer tracked or the player has followed something else since.
@@ -448,7 +448,7 @@ Recipe index:
 
 - Built while a profession window is open (`TRADE_SKILL_SHOW`/`LIST_UPDATE`, 0.5 s debounce), learned recipes only, saved per character, so other professions resolve after being opened once. Each recipe is read once per session; unlearned or not fully loaded ones are tried again on the next list update. Also built when the module is turned on with the window open. Linked, guild and NPC windows are skipped, and nothing is read while the window is switching professions.
 - Basic reagent slots only; modifying and finishing slots are skipped. Slots with no required quantity are skipped.
-- Yield is `max(1, quantityMin)`; `varies` when max differs from min (a note says "Some yields vary; the minimum is assumed."). Two recipes for one output keep the higher yield.
+- Yield is `max(1, quantityMin)`; `varies` when max differs from min (a note says "Some yields vary; the minimum is assumed."; for the selected or a listed recipe itself, only when the minimum is above 1). Two recipes for one output keep the higher yield.
 
 Breakdown (`MaterialsCore`, pure, no WoW API):
 
@@ -469,7 +469,7 @@ Craft list:
 
 Commands: `/espiutils mats [count | add [count] | list | clear | on | off | status | panel]`. `count` or no argument prints the selected recipe's breakdown (needs an open profession window and a selected recipe; count defaults to the Create box, minimum 1). `status` prints on/off, panel state, known recipe count, craft list length. `panel` toggles the panel. An undocumented `debug` prints the selected recipe's reagent slots.
 
-Panel refreshes are debounced and skipped in combat (refreshed at combat end). Panel attaches to `ProfessionsFrame` out of combat, waiting for the addon to load if needed. It picks up the recipe already selected.
+Panel refreshes are debounced and skipped in combat (refreshed at combat end), except after a change to the craft list, which always redraws. A count being typed is saved before an entry is added or removed or the list is cleared. Panel attaches to `ProfessionsFrame` out of combat, waiting for the addon to load if needed. It picks up the recipe already selected.
 
 ## Mouseover Macros (`MouseoverMacros.lua`)
 
@@ -486,10 +486,10 @@ Macro body (exact; also the test for "ours"):
 
 `harm` uses `[@mouseover,harm,nodead][]`. Falls back to the target.
 
-Commands: `/espiutils mouseover [add | harm | del | list | sync] <spells>`. Spells are comma separated, except that text matching one full spell name (in the list or spellbook) is kept whole, commas included; shift-clicked spell links are accepted. `del` also accepts `remove`. No word prints help.
+Commands: `/espiutils mouseover [add | harm | del | list | sync] <spells>`. Spells are comma separated, except that text matching one full spell name (in the list or spellbook) is kept whole, commas included; shift-clicked spell links are accepted, with or without commas between them. `del` also accepts `remove`. No word prints help.
 
 - `add` friendly, `harm` hostile; adding an existing spell switches its kind. Names match the list case-insensitively.
-- Name matching against the spellbook (castable, non-passive, non-offspec): exact, then unique prefix, then unique substring, then edit distance up to `min(2, floor(len/4))` with a unique best. Corrections are printed. Ambiguous matches use the text as typed with a note. A spell not in the spellbook is saved anyway with a note.
+- Name matching against the spellbook (castable, non-passive, non-offspec): exact, then unique prefix, then unique substring, then edit distance up to `min(2, floor(len/4))` with a unique best. Corrections are printed. Ambiguous matches use the text as typed with a note. A spell not in the spellbook is saved anyway with a note. A name already in the list is used as it is, without matching.
 - Macro names are `MO ` plus the spell, cut at 16 bytes (not inside a multi-byte character). A spell whose truncated name equals another entry's is refused ("macro name same as ... after truncation").
 - Sync (after changes, at `PLAYER_LOGIN`, `sync`): creates, updates and deletes. In combat it waits until combat ends. Deletes only macros named `MO ...` whose body matches the exact generated format and whose spell is no longer in the list (hand-made macros that start with "MO ", and renamed copies of a listed spell's macro, are left alone). Skips with a note when an account macro already has the name or character macro slots (18) are full. Updates a generated macro whose body differs. A character macro with the name but not the generated format is the player's own: it is skipped with a note ("your own macro is named ...").
 - Reports "macros synced: N created, N updated, N removed"; `sync` also says "macros up to date".
@@ -521,7 +521,7 @@ What the addon deliberately does not do, as far as the code, README and CHANGELO
 - Quest sort does not add or remove tracked quests when automatic (only `sort` and `keepeasy` change what is tracked), and does not change tracker order in combat.
 - Raw Materials does not craft anything, and does not know recipes of a profession you have not opened on this character.
 - Mouseover Macros does not touch macros it did not write, and does not manage account macros.
-- Boosh posts only to guild and group, only the text `boosh (<level>)`, and only when those options are on. Both chat options are off by default.
+- Boosh posts on its own only to guild and group, only the text `boosh (<level>)`, and only when those options are on. Both chat options are off by default.
 - No libraries are used (the minimap button is hand-built).
 - No per-character banner position: layout is account-wide.
 - The README's list of old standalone addons is the only migration source; nothing else is imported.

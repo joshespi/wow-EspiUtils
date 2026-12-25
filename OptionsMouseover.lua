@@ -4,7 +4,7 @@ local _, EspiUtils = ...
 
 local Kit = EspiUtils.OptionsKit
 local PAGE_WIDTH = Kit.PAGE_WIDTH
-local NewEditBox = Kit.NewEditBox
+local PlaceEditBox = Kit.PlaceEditBox
 local AddNote = Kit.AddNote
 local AddHeader = Kit.AddHeader
 local AddButtons = Kit.AddButtons
@@ -26,7 +26,7 @@ local function CreateSpellPicker(mo, onAdded)
     picker.TitleText:SetText("Pick spells")
     table.insert(UISpecialFrames, "EspiUtilsSpellPicker")
 
-    local search = NewEditBox(picker, 330, 18, -34)
+    local search = PlaceEditBox(picker, 330, 18, -34)
 
     local scroll = CreateFrame("ScrollFrame", nil, picker, "UIPanelScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", 12, -62)
@@ -95,7 +95,7 @@ function EspiUtils.BuildMouseoverPage(panel)
     AddNote(panel, "Keeps a mouseover cast macro (named \"MO <spell>\") for each spell in this class's list. The list is shared by your characters of the same class; macros are per character. Changes made in combat apply when it ends.")
     local mo = EspiUtils.Mouseover
 
-    local box = NewEditBox(panel, 360, 22, panel.y)
+    local box = PlaceEditBox(panel, 360, 22, panel.y)
     box:SetMaxLetters(200)
     panel.y = panel.y - 30
 

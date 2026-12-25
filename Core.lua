@@ -42,6 +42,11 @@ function EspiUtils.SafeCall(fn, ...)
     return xpcall(fn, geterrorhandler(), ...)
 end
 
+-- Registers each event on frame, skipping any this client doesn't have.
+function EspiUtils.RegisterEvents(frame, events)
+    for _, event in ipairs(events) do pcall(frame.RegisterEvent, frame, event) end
+end
+
 local WHITE = { 1, 1, 1 }
 
 -- Tooltip on owner: title, then any further lines, all wrapped. No title: none.

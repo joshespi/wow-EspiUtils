@@ -31,6 +31,15 @@ local function OnChanged()
     if view then view.Refresh() end
 end
 
+-- Around every change to the craft list. A focused count box commits first, or it would later
+-- write its text over the change.
+local function CommitTyping()
+    if view then view.CommitFocusedBox() end
+end
+local function OnListChanged()
+    if view then view.ListChanged() end
+end
+
 local TS = C_TradeSkillUI
 -- Needs the Dragonflight-era professions API; checked once at init.
 local supported = TS and TS.GetAllRecipeIDs and TS.GetRecipeInfo and TS.GetRecipeSchematic
@@ -206,9 +215,10 @@ end
 
 -- Adds count of recipeID to the list, or adds count to its entry if it's already listed.
 local function AddToList(recipeID, count)
+    CommitTyping()
     -- Name saved now: it may not resolve later while another profession is open.
     local entry = Core.AddEntry(craftList, recipeID, count, RecipeName(recipeID))
-    OnChanged()
+    OnListChanged()
     return entry
 end
 
@@ -216,18 +226,20 @@ local function SetEntryCount(i, count)
     local entry = craftList[i]
     if not entry then return end
     entry.count = Core.ClampCount(count)
-    OnChanged()
+    OnListChanged()
 end
 
 local function RemoveEntry(i)
     if not craftList[i] then return end
+    CommitTyping()
     table.remove(craftList, i)
-    OnChanged()
+    OnListChanged()
 end
 
 local function ClearList()
+    CommitTyping()
     wipe(craftList)
-    OnChanged()
+    OnListChanged()
 end
 
 -- Panel -------------------------------------------------------------------------------
@@ -327,7 +339,6 @@ EspiUtils.Materials = {
     ResetDefaults = function()
         EspiUtils.ApplyDefaults(db, DEFAULTS, { overwrite = true })
         SetEnabled(db.enabled)
-        SetPanelShown(db.showPanel)
     end,
 }
 
@@ -394,8 +405,6 @@ function EspiUtils.HandleMaterialsCommand(action, value)
         local entry = AddToList(selectedRecipe, count)
         Print(("added %d x %s (now %d)."):format(count, Core.EntryName(entry, RecipeName), entry.count))
     elseif action == "clear" then
-        -- First, or a focused count box would write its text over an entry added next.
-        if view then view.CommitFocusedBox() end
         ClearList()
         Print("craft list cleared.")
     elseif action == "list" then

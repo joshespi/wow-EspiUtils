@@ -285,6 +285,13 @@ describe("ClassBuffs", function()
             assert.is_nil((Evaluate()))
         end)
 
+        it("ignores the aura events of a member out of range", function()
+            bob.inRange = false
+            assert.is_nil((Evaluate()))
+            assert.is_false(Aura("party1"))
+            assert.is_false(Aura("party1", { isFullUpdate = true }))
+        end)
+
         it("keeps checking for an unreachable member while a self buff is missing", function()
             bob.inRange = false
             w.units.player.auras["Inner Fire"] = nil
@@ -339,7 +346,17 @@ describe("ClassBuffs", function()
         it("reports nothing for a blessing that is gone", function()
             local text, _, delay = Evaluate()
             assert.is_nil(text)
-            assert.is_nil(delay)
+            assert.equals(3, delay)
+        end)
+
+        it("reports an expiring blessing when its target comes back into reach", function()
+            Give("party1", "Blessing of Might", 60)
+            w.units.party1.visible = false
+            local text, _, delay = Evaluate()
+            assert.is_nil(text)
+            assert.equals(3, delay)
+            w.units.party1.visible = true
+            assert.equals("Blessing of Might on Bob expires in 1:00", (Evaluate()))
         end)
 
         it("reports an expiring blessing you cast", function()

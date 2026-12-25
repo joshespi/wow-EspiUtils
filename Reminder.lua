@@ -121,15 +121,15 @@ function EspiUtils.NewBuffReminderAPI(o)
         end
     end)
 
-    -- settings: this reminder's saved table (EspiUtilsDB.food or .rebuff). Returns it, and whether
-    -- the client has the APIs that read auras; without them it can never work.
+    -- settings: this reminder's saved table (EspiUtilsDB.food or .rebuff), fixed up in place. Returns
+    -- whether the client has the APIs that read auras; without them it can never work.
     -- SavedVariables can be hand-edited or corrupt: fall back to defaults.
     function api.Load(settings)
         EspiUtils.ApplyDefaults(settings, o.defaults, { valid = {
             lead = function(v) return EspiUtils.IsWholeInRange(v, 0, o.maxLead) end,
         } })
         local supported = C_Spell and C_Spell.GetSpellName and C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName
-        return settings, supported and true or false
+        return supported and true or false
     end
 
     -- Call once o.ready() is true: starts aura tracking, registers the module's events on its
@@ -137,7 +137,7 @@ function EspiUtils.NewBuffReminderAPI(o)
     -- PLAYER_ENTERING_WORLD and the other visibility events arrive through the banner's listener.
     function api.Start(frame, events, registered)
         o.track()
-        for _, event in ipairs(events) do pcall(frame.RegisterEvent, frame, event) end
+        EspiUtils.RegisterEvents(frame, events)
         if registered then registered() end
         if IsPlayerInWorld() then api.Update() end
     end

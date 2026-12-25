@@ -53,8 +53,8 @@ end
 local function HasFoodItem()
     if food ~= nil then return food ~= false end
     local bag, slot, itemID, certain = FindFood()
-    -- only cache a certain answer; unloaded tooltip data gets re-checked next time
-    if certain then
+    -- "no food" is only cached when certain; unloaded tooltip data gets re-checked next time
+    if bag or certain then
         food = bag and { bag = bag, slot = slot, itemID = itemID } or false
     end
     return bag ~= nil
@@ -181,13 +181,11 @@ end)
 
 -- store: EspiUtilsDB.food.
 function EspiUtils.InitializeFood(store)
-    settings, supported = EspiUtils.Food.Load(store)
+    settings, supported = store, EspiUtils.Food.Load(store)
     if not supported then return end
+    -- PLAYER_CONTROL_*: flight paths, where GetFoodState stays quiet. Not on every client.
     EspiUtils.Food.Start(events, { "PLAYER_UPDATE_RESTING", "ADDON_RESTRICTION_STATE_CHANGED",
-        "SPELL_DATA_LOAD_RESULT", "BAG_UPDATE_DELAYED" }, function()
-        -- Flight paths: GetFoodState stays quiet on a taxi. Not on every client.
-        pcall(events.RegisterEvent, events, "PLAYER_CONTROL_LOST")
-        pcall(events.RegisterEvent, events, "PLAYER_CONTROL_GAINED")
+        "SPELL_DATA_LOAD_RESULT", "BAG_UPDATE_DELAYED", "PLAYER_CONTROL_LOST", "PLAYER_CONTROL_GAINED" }, function()
         if C_Spell.RequestLoadSpellData then
             C_Spell.RequestLoadSpellData(WELL_FED)
         end

@@ -12,7 +12,7 @@
 --     Selected    = function() -> selected recipeID or nil, Select = function(recipeID or nil),
 --     IsShown     = function() -> the showPanel setting, SetShown = function(on),
 -- }
--- Materials.lua calls Refresh after every change, so nothing here refreshes after a model call.
+-- Materials.lua calls Refresh or ListChanged after every change, so nothing here refreshes after a model call.
 
 local _, EspiUtils = ...
 
@@ -23,6 +23,9 @@ local ROW_HEIGHT = 18
 local LIST_ROW_HEIGHT = 22
 local LIST_TOP = -54        -- y of the first craft list row, below the Add and Clear buttons
 local MATERIALS_TOP = -22   -- y of the first material row in the body, below the column headers
+local NUMBERS_LEFT = 188    -- x of the Need column; Have and Short follow it
+local NUMBER_WIDTH = 40
+local NUMBER_GAP = 6
 local SHIFT_STEP = 5        -- shift-click on - or + changes the count by this much
 
 local model                 -- set by Attach
@@ -30,6 +33,7 @@ local panel, toggle
 local body                  -- holds everything below the craft list, and moves as that grows
 local listRows              -- pool of the craft list rows, filled in below
 local lastCount             -- Create box count at the last render
+local listChanged = false   -- the craft list changed since the last render
 
 -- Count from Blizzard's Create box; 1 when it isn't there.
 local function CraftCount()
@@ -74,15 +78,15 @@ local rows = EspiUtils.NewPool(function(i)
     row.name = NewText(body)
     row.name:SetWidth(150)
     row.need = NewText(body, nil, "RIGHT")
-    row.need:SetWidth(40)
-    row.need:SetPoint("TOPLEFT", 188, y - 1)
+    row.need:SetWidth(NUMBER_WIDTH)
+    row.need:SetPoint("TOPLEFT", NUMBERS_LEFT, y - 1)
     row.have = NewText(body, nil, "RIGHT")
-    row.have:SetWidth(40)
+    row.have:SetWidth(NUMBER_WIDTH)
     row.short = NewText(body, nil, "RIGHT")
-    row.short:SetWidth(40)
+    row.short:SetWidth(NUMBER_WIDTH)
     row.name:SetPoint("LEFT", row.icon, "RIGHT", 4, 0)
-    row.have:SetPoint("LEFT", row.need, "RIGHT", 6, 0)
-    row.short:SetPoint("LEFT", row.have, "RIGHT", 6, 0)
+    row.have:SetPoint("LEFT", row.need, "RIGHT", NUMBER_GAP, 0)
+    row.short:SetPoint("LEFT", row.have, "RIGHT", NUMBER_GAP, 0)
     return row
 end, SetRowShown)
 
@@ -103,12 +107,6 @@ local function StepButtonClick(i, sign)
     local entry = model.List()[i]
     if not entry then return end
     model.SetCount(i, entry.count + sign * (IsShiftKeyDown() and SHIFT_STEP or 1))
-end
-
-local function RemoveButtonClick(i)
-    if not model.List()[i] then return end
-    CommitFocusedBox()
-    model.Remove(i)
 end
 
 -- Craft list row i: name, -, count box, +, x. Rows keep their index; the list reuses them.
@@ -139,7 +137,7 @@ listRows = EspiUtils.NewPool(function(i)
     row.plus:SetScript("OnClick", function() StepButtonClick(i, 1) end)
     row.remove = NewButton("x", 22)
     row.remove:SetPoint("TOPLEFT", 294, y)
-    row.remove:SetScript("OnClick", function() RemoveButtonClick(i) end)
+    row.remove:SetScript("OnClick", function() model.Remove(i) end)
     EspiUtils.SetTooltip(row.minus, function() return "Fewer", "Shift-click for " .. SHIFT_STEP .. " fewer." end)
     EspiUtils.SetTooltip(row.plus, function() return "More", "Shift-click for " .. SHIFT_STEP .. " more." end)
     EspiUtils.SetTooltip(row.remove, function() return "Remove", "Takes this recipe off the craft list." end)
@@ -226,6 +224,7 @@ end
 local function RenderPanel()
     -- Not IsShown: that stays true while the professions window is closed. OnShow refreshes.
     if not panel:IsVisible() then return end
+    listChanged = false
     local list = model.List()
     local listed = #list > 0
     lastCount = CraftCount()
@@ -244,9 +243,16 @@ local function RenderPanel()
 end
 
 local Refresh = EspiUtils.Debounce(function()
-    if InCombatLockdown() then return end -- PLAYER_REGEN_ENABLED refreshes again
+    -- PLAYER_REGEN_ENABLED refreshes again. A changed list can't wait: a row's buttons act on
+    -- the entry now at its index, not the one it still shows.
+    if InCombatLockdown() and not listChanged then return end
     RenderPanel()
 end, 0.1)
+
+local function ListChanged()
+    listChanged = true
+    Refresh()
+end
 
 -- Shows or hides the panel and its toggle button to match the settings. enabled: the module is on.
 local function UpdateShown(enabled)
@@ -256,8 +262,8 @@ local function UpdateShown(enabled)
 end
 
 -- Builds the panel beside ProfessionsFrame, once. form is the crafting page's SchematicForm.
--- Returns { Refresh, UpdateShown, CommitFocusedBox }; call the last before changing the list
--- from outside the panel in a way that shifts or empties it.
+-- Returns { Refresh, ListChanged, UpdateShown, CommitFocusedBox }: for a change to the list, call
+-- CommitFocusedBox before it (not for a count alone) and ListChanged after it.
 local function Attach(form, source)
     model = source
     local frame = _G.ProfessionsFrame
@@ -281,19 +287,14 @@ local function Attach(form, source)
     panel.add = NewButton("Add selected", 100)
     panel.add:SetPoint("TOPLEFT", 10, -30)
     panel.add:SetScript("OnClick", function()
-        if not model.Selected() then return end
-        CommitFocusedBox()
-        model.AddSelected()
+        if model.Selected() then model.AddSelected() end
     end)
     EspiUtils.SetTooltip(panel.add, function()
         return "Add selected", "Adds the selected recipe to the craft list at the Create box count, or adds that many more if it's already listed."
     end)
     panel.clear = NewButton("Clear", 60)
     panel.clear:SetPoint("LEFT", panel.add, "RIGHT", 6, 0)
-    panel.clear:SetScript("OnClick", function()
-        CommitFocusedBox()
-        model.Clear()
-    end)
+    panel.clear:SetScript("OnClick", function() model.Clear() end)
     EspiUtils.SetTooltip(panel.clear, function() return "Clear", "Empties the craft list." end)
     body = CreateFrame("Frame", nil, panel)
     body:SetSize(PANEL_WIDTH, 1) -- contents hang below it; the size only gives it a valid rect
@@ -303,11 +304,11 @@ local function Attach(form, source)
     local previous
     for _, label in ipairs({ "Need", "Have", "Short" }) do
         local fs = NewText(panel.columns, nil, "RIGHT")
-        fs:SetWidth(40)
+        fs:SetWidth(NUMBER_WIDTH)
         if previous then
-            fs:SetPoint("LEFT", previous, "RIGHT", 6, 0)
+            fs:SetPoint("LEFT", previous, "RIGHT", NUMBER_GAP, 0)
         else
-            fs:SetPoint("TOPLEFT", 188, 0)
+            fs:SetPoint("TOPLEFT", NUMBERS_LEFT, 0)
         end
         fs:SetText("|cffffd100" .. label .. "|r")
         previous = fs
@@ -339,7 +340,7 @@ local function Attach(form, source)
     local current = form.GetRecipeInfo and form:GetRecipeInfo()
     model.Select(current and current.recipeID or nil)
 
-    return { Refresh = Refresh, UpdateShown = UpdateShown, CommitFocusedBox = CommitFocusedBox }
+    return { Refresh = Refresh, ListChanged = ListChanged, UpdateShown = UpdateShown, CommitFocusedBox = CommitFocusedBox }
 end
 
 EspiUtils.MaterialsPanel = {
