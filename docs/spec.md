@@ -54,7 +54,7 @@ Note on terms: "timed" has two meanings in code. `alert.duration` makes an alert
 
 Alerts with `timed = true` (the posture, water and stand up reminders) additionally need:
 
-- Not AFK.
+- Not AFK. In instances the client can hide AFK status as a secret value; that counts as not AFK.
 - Not in an instance, when "Hide posture, water and stand up reminders in instances" is on. Well Fed, rebuff and Boosh are not affected by this option.
 
 Previews (`/espiutils ... test`, Preview buttons, `Banner.Test`) ignore the hide options but still wait for alive, out of combat and no cinematic (`false` returned, nothing queued, "Preview available while alive and out of combat." printed). AFK and instance rules are ignored by previews too.
@@ -92,7 +92,7 @@ Shared handler. `on`/`off` set enabled and say so. The value word (`lead` or `in
 - `AfterCombat(key, fn)`: runs now out of combat, else once at `PLAYER_REGEN_ENABLED`; the same key queued twice keeps the later fn. Used by Quest sort, Mouseover sync and others.
 - `WhenFrame`: attaches to a Blizzard frame now, or after its owner addon loads. If the frame never appears, runs the module's `missing` function once. Raw Materials gives none and stays silent: its commands work without the panel.
 - `Debounce`: collapses bursts of events into one call.
-- Aura "secret values": when the client hides aura data (`C_Secrets.ShouldAurasBeSecret`, `issecretvalue`), Food and Rebuff show nothing rather than guess.
+- Aura "secret values": when the client hides aura data (`C_Secrets.ShouldAurasBeSecret`, `issecretvalue`), Food and Rebuff show nothing rather than guess. AFK status is the exception: see Visibility.
 
 ## Saved data
 

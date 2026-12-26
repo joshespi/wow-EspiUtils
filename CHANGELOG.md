@@ -1,5 +1,9 @@
 ﻿# Changelog
 
+## 1.21.1
+
+- Alerts no longer raise an error in instances where the game hides whether you are AFK. The posture, water and stand up reminders treat you as not AFK there.
+
 ## 1.21.0
 
 - Removed Keep Bags Open, with its settings page, its blocked-action list and the `/espiutils keep`, `/keepbags` and `/kbo` commands. It didn't work reliably and seemed to cause trouble when buying stacks from vendors. Bags open and close as the game decides again.

@@ -353,6 +353,14 @@ describe("Banner", function()
             assert.is_true(Banner.CanShow())
         end)
 
+        it("shows timed alerts when the client hides AFK status", function()
+            local SECRET = {}
+            addon.IsSecret = function(v) return v == SECRET end
+            state.afk = SECRET
+            assert.same(ALL, Showing())
+            assert.is_true(Banner.CanShow())
+        end)
+
         it("skips the mount and AFK checks on clients without them", function()
             general.hideMounted = true
             _G.IsMounted, _G.UnitIsAFK = nil, nil

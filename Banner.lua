@@ -97,7 +97,10 @@ local function Visibility()
     if general.hideMounted and IsMounted and IsMounted() then return false, false end
     local inInstance, kind = IsInInstance()
     if general.hidePvP and (kind == "pvp" or kind == "arena") then return false, false end
-    local timed = not (general.timedHideInstances and inInstance) and not (UnitIsAFK and UnitIsAFK("player"))
+    -- In instances the client can hide AFK status as a secret value; that counts as not AFK.
+    local afk = UnitIsAFK and UnitIsAFK("player")
+    if EspiUtils.IsSecret(afk) then afk = false end
+    local timed = not (general.timedHideInstances and inInstance) and not afk
     return true, timed
 end
 
