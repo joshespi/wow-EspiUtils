@@ -24,12 +24,13 @@ Bags.__index = Bags
 M.TICK = 0.05 -- seconds per tick, the sort's own step interval
 M.REAGENT_BAG = 5
 M.BANKER = 8
+M.ACCOUNT_BANKER = 68
 M.BUILD = 120000 -- the interface number GetBuildInfo reports
 
 local COLUMNS = 10      -- combined backpack columns
 local BUTTON_PITCH = 42 -- a 37px item button and 5px spacing
 
-M.GLOBALS = { "BagItemAutoSortButton", "C_AddOns", "C_Container", "C_EquipmentSet", "C_Item", "C_Secrets",
+M.GLOBALS = { "BagItemAutoSortButton", "BankPanel", "C_AddOns", "C_Bank", "C_Container", "C_EquipmentSet", "C_Item", "C_Secrets",
     "C_Timer", "C_TooltipInfo", "ClearCursor", "ContainerFrameCombinedBags", "ContainerFrameSettingsManager",
     "ContainerFrame_GetContainerNumSlots", "CreateFrame", "Enum", "EventUtil", "GameTooltip", "GetBuildInfo",
     "GetContainerNumSlots", "GetCursorInfo", "GetItemFamily", "GetTime", "ITEM_CONJURED", "InCombatLockdown", "IsShiftKeyDown",
@@ -59,6 +60,12 @@ end
 --   sets: { { name, spec }, ... } equipment sets, by set ID.
 --   combined: the client uses the combined backpack, open unless closed is set.
 --   closed: the combined backpack starts closed, with no buttons until OpenAllBags.
+--   bankTabs: { [bank type] = { bag, ... } } the bank's tabs, whose sizes are in slots. The bank
+--     starts closed; see OpenBank.
+--   bankIgnored: { [bag] = true } for tabs left out of Clean Up.
+--   bankGrid: the bank holds bags and shows them as one grid (WoW Forever).
+--   bankRefuses: { [itemID] = true } items the game doesn't allow in the bank.
+--   refundable: { [itemID] = true } items that can still be refunded.
 function M.New(opts)
     local self = setmetatable({}, Bags)
     self.opts = opts
@@ -76,6 +83,10 @@ function M.New(opts)
     self.buttons, self.shown = {}, false
     self.opened = 0 -- OpenAllBags calls
     for bag in pairs(opts.slots) do self.contents[bag] = {} end
+    self.isBank = {}
+    for _, tabs in pairs(opts.bankTabs or {}) do
+        for _, bag in ipairs(tabs) do self.isBank[bag] = true end
+    end
     return self
 end
 
@@ -169,8 +180,11 @@ function Bags:Send(slots, land)
     self.pending[#self.pending + 1] = { slots = slots, at = self.tick + self.lockTicks, land = land }
 end
 
+-- a closed bank's slots read as empty
+function Bags:Reachable(bag) return self.bankType ~= nil or not self.isBank[bag] end
+
 function Bags:PickUp(bag, slot, amount)
-    local item = self.contents[bag][slot]
+    local item = self:Reachable(bag) and self.contents[bag][slot]
     if self.cursor or not item or self:Locked(bag, slot) then return end
     if amount and amount > item.count then return end
     self.cursor = { bag = bag, slot = slot, item = item, count = amount or item.count }
@@ -357,10 +371,51 @@ end
 -- Clicks the Clean Up button (bags.button, made by Install).
 function Bags:Click() self.button.scripts.OnClick(self.button, "LeftButton") end
 
+-- Bank -------------------------------------------------------------------------------------
+
+function Bags:OpenBank(bankType)
+    self.bankType = bankType or 0
+    self:Fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", M.BANKER)
+end
+
+function Bags:CloseBank()
+    self.bankType = nil
+    self:Fire("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", M.BANKER)
+    self:Fire("BANKFRAME_CLOSED")
+end
+
+function Bags:ClickBank() self.bankButton.scripts.OnClick(self.bankButton, "LeftButton") end
+
+function Bags:InstallBank()
+    local opts = self.opts
+    self.bankButton, self.blizzardBankSorts = self:NewFrame(), 0
+    self.bankButton.scripts.OnClick = function() self.blizzardBankSorts = self.blizzardBankSorts + 1 end
+    _G.BankPanel = {
+        AutoSortButton = self.bankButton,
+        IsVisible = function() return self.bankType ~= nil end,
+        GetActiveBankType = function() return self.bankType end,
+    }
+    _G.C_Bank = {
+        CanUseBank = function() return self.bankType ~= nil end,
+        ShouldUsePlayerBagsInBank = function() return opts.bankGrid == true end,
+        IsItemAllowedInBankType = function(_, loc)
+            local item = self.contents[loc.bag][loc.slot]
+            return not (opts.bankRefuses and opts.bankRefuses[item.id])
+        end,
+        FetchPurchasedBankTabData = function(bankType)
+            local data = {}
+            for i, bag in ipairs(opts.bankTabs[bankType] or {}) do
+                data[i] = { ID = bag, depositFlags = opts.bankIgnored and opts.bankIgnored[bag] and 3 or 2 }
+            end
+            return data
+        end,
+    }
+end
+
 -- Globals ----------------------------------------------------------------------------------
 
 local function SlotOf(bags, bag, slot)
-    return bags.contents[bag] and bags.contents[bag][slot]
+    return bags.contents[bag] and bags:Reachable(bag) and bags.contents[bag][slot] or nil
 end
 
 function Bags:InstallContainer()
@@ -437,6 +492,10 @@ function Bags:InstallItems()
             local item = SlotOf(self, loc.bag, loc.slot)
             return item and self:Loaded(item.id) and (self.defs[item.id].ilvl or 1) or nil
         end,
+        CanBeRefunded = function(loc)
+            local item = SlotOf(self, loc.bag, loc.slot)
+            return item ~= nil and self.opts.refundable ~= nil and self.opts.refundable[item.id] == true
+        end,
         IsBoundToAccountUntilEquip = function(loc)
             local item = SlotOf(self, loc.bag, loc.slot)
             return item ~= nil and item.warbound == true
@@ -476,12 +535,12 @@ function Bags:Install()
     _G.Enum = {
         BagIndex = { Backpack = 0, ReagentBag = not self.opts.noReagentBag and M.REAGENT_BAG or nil },
         BagSlotFlags = { DisableAutoSort = 1 },
-        BankType = { Character = 0 },
+        BankType = { Character = 0, Account = 2 },
         ItemBind = { ToWoWAccount = 7, ToBnetAccount = 8, ToBnetAccountUntilEquipped = 9 },
         ItemClass = { Consumable = 0, Container = 1, Weapon = 2, Armor = 4, Questitem = 12, Miscellaneous = 15, Profession = 19 },
         ItemQuality = { Poor = 0, Common = 1, Heirloom = 7 },
         ItemWeaponSubclass = { Fishingpole = 20 },
-        PlayerInteractionType = { Banker = M.BANKER },
+        PlayerInteractionType = { Banker = M.BANKER, AccountBanker = M.ACCOUNT_BANKER },
     }
     _G.NUM_BAG_FRAMES = 4
     _G.bit = { band = Band }
@@ -506,6 +565,7 @@ function Bags:Install()
     self:InstallContainer()
     self:InstallItems()
     if self.opts.combined then self:InstallCombined() end
+    if self.opts.bankTabs then self:InstallBank() end
     if not self.opts.noButton then
         self.button = self:NewFrame()
         self.blizzardSorts = 0

@@ -106,25 +106,37 @@ end
 
 local function RememberMerge(move) run.sentMerges[#run.sentMerges + 1] = move end
 
+local function SlotHolds(s, key) return SlotKey(C_Container.GetContainerItemInfo(s.bag, s.slot)) == key end
+
 -- Marks the merges of the last step that the game refused, by slot pair: run.tried[to][from],
--- where to is always the earlier slot. Stacks that swap instead of merging would otherwise be
+-- where to is always the stack topped up. Stacks that swap instead of merging would otherwise be
 -- tried forever. A merge that worked isn't marked: a new stack may land in the slot it emptied.
+-- Returns the moves that put stacks swapped between regions back.
 local function MarkRefusedMerges()
-    local tried = run.tried
+    local tried, undos = run.tried, {}
     for _, move in ipairs(run.sentMerges) do
         local to = move.to
-        if SlotKey(C_Container.GetContainerItemInfo(to.bag, to.slot)) ~= move.toKey then
+        if not SlotHolds(to, move.toKey) then
             tried[to] = tried[to] or {}
             tried[to][move.from] = true
+            local undo = move.undo
+            if undo and SlotHolds(undo.from, undo.toKey) and SlotHolds(undo.to, undo.fromKey) then
+                undos[#undos + 1] = undo
+            end
         end
     end
     run.sentMerges = {}
+    return undos
 end
 
 local function DebugOrder(move)
     local want, have = move.want, move.have
     Debug("  move %d->%d: %s [sec %d, set %d, ilvl %d] (had %s)", move.fromIndex, move.toIndex,
         want.link, want.section, want.setRank, want.ilvl, have and have.link or "empty")
+end
+
+local function DebugUndo(move)
+    Debug("pass %d: stacks swapped instead of merging, swapping %s back", run.passes, move.toKey)
 end
 
 local function MarkFill(move)
@@ -156,7 +168,12 @@ local function Step()
         run.passes = run.passes + 1
     end
 
-    MarkRefusedMerges()
+    local undone, undoErr = Issue(MarkRefusedMerges(), DebugUndo)
+    if undoErr then return Stop(undoErr) end
+    if undone > 0 then -- let the stacks land; the next step reads every slot that changed
+        run.moves = run.moves + undone
+        return
+    end
 
     -- Records carry over between passes; only what moved, changed or hadn't loaded is read again.
     local snaps = run.snaps
@@ -167,7 +184,10 @@ local function Step()
     end
     run.reshaped = false
     local plan = {}
-    for i, region in ipairs(run.regions) do Plan.PlanMerges(region, snaps[i], run.tried, plan) end
+    for i, region in ipairs(run.regions) do
+        if not region.mergeOnly then Plan.PlanMerges(region, snaps[i], run.tried, plan) end
+    end
+    if #plan == 0 then Plan.PlanCrossMerges(run.regions, snaps, run.tried, plan) end
     local merged, err = Issue(plan, RememberMerge)
     if err then return Stop(err) end
     if merged > 0 then -- let the merges land, then re-snapshot
@@ -190,7 +210,7 @@ local function Step()
 
     local stuck = 0
     for i, region in ipairs(run.regions) do
-        stuck = stuck + Plan.PlanOrder(region, snaps[i], run.layout, plan)
+        if not region.mergeOnly then stuck = stuck + Plan.PlanOrder(region, snaps[i], run.layout, plan) end
     end
     local ordered
     ordered, err = Issue(plan, DebugOrder)
@@ -232,7 +252,8 @@ local function Tick()
 end
 
 -- Starts a sort; the caller checks IsRunning first. sort holds:
---   regions, sets, layout, rules: what to sort and how
+--   regions, sets, layout, rules: what to sort and how. A mergeOnly region only trades partial
+--     stacks with the others; bank marks the bank's regions
 --   debug(): whether to report per-pass detail and timing; asked each time, so it can change mid-sort
 --   log(text): gets those debug lines
 --   onFinish(result, locked): the sort is done; the result line and the locked-items note (nil when none)
@@ -247,8 +268,25 @@ local function Start(sort)
     run.ticker = C_Timer.NewTicker(STEP_INTERVAL, Tick)
 end
 
+-- The bank closed, so its slots can't be reached: ends a sort of the bank. A bag sort goes on
+-- without the bank's stacks.
+local function BankClosed()
+    if not run then return end
+    local kept, snaps = {}, {}
+    for i, region in ipairs(run.regions) do
+        if not region.bank then
+            kept[#kept + 1] = region
+            snaps[#kept] = run.snaps[i]
+        elseif not region.mergeOnly then
+            return Stop("the bank was closed")
+        end
+    end
+    run.regions, run.snaps = kept, snaps
+end
+
 EspiUtils.BagSort = {
     Start = Start,
     Stop = Stop, -- Stop(reason); does nothing when idle
+    BankClosed = BankClosed,
     IsRunning = function() return run ~= nil end,
 }

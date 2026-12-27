@@ -185,7 +185,7 @@ Per module, what happens when an API is missing:
 | Timed reminders | `C_Timer` only | `UnitIsAFK` |
 | Boosh | none | `C_ChatInfo.SendChatMessage` else `SendChatMessage`; `C_ChatInfo.InChatMessagingLockdown` (missing means chat is never locked); `LE_PARTY_CATEGORY_INSTANCE` (missing means no instance chat) |
 | Minimap button | none | shown on every client, no compartment needed. Addon compartment entry is retail only (TOC fields) |
-| Bag Rules | `ItemLocation`: `sort`/`preview` say "this client has no ItemLocation API" | `BagItemAutoSortButton` (missing prints "Clean Up button not found, use /espiutils bags sort"); combined-bag APIs (fall back to slot order); `/espiutils bags probe` lists every API it uses that the client lacks |
+| Bag Rules | `ItemLocation`: `sort`/`preview` say "this client has no ItemLocation API" | `BagItemAutoSortButton` (missing prints "Clean Up button not found, use /espiutils bags sort"); combined-bag APIs (fall back to slot order); `C_Bank` and `BankPanel` (missing, or without a function the bank sort needs: no bank sort, and bag sorts leave the bank alone); `C_Bank.ShouldUsePlayerBagsInBank` (missing means each tab sorts alone); `C_Item.CanBeRefunded` (missing means no refund check); `/espiutils bags probe` lists every API it uses that the client lacks |
 | Quest sort | the full `C_QuestLog` set it calls (log, watches, tags, `GetQuestDifficultyLevel`) and `C_PlayerInfo.GetContentDifficultyQuestForPlayer`: no Sort button or automatic sorting; `on`, `sort` and `keepeasy` print "this game client isn't supported." | scaled level nil for a quest (its plain level is used); quest events under `pcall`; tracker frame `ObjectiveTrackerFrame` (missing prints a note and the command still works); `Constants.QuestWatchConsts` (missing means no cap); `C_SuperTrack` (missing means no waypoint to keep) |
 | Raw Materials | Dragonflight-era `C_TradeSkillUI` (`GetAllRecipeIDs`, `GetRecipeInfo`, `GetRecipeSchematic`, `GetBaseProfessionInfo`): no panel, no indexing, `mats list` prints "the craft list is empty; ..." or, with entries, "no reagents found for the craft list.", other `mats` commands need `ProfessionsFrame` | `Enum.CraftingReagentType` (basic slots typed differently are still read); `IsTradeSkillLinked`, `IsTradeSkillGuild`, `IsTradeSkillGuildMember`, `IsNPCCrafting` (missing means the window counts as your own); `IsDataSourceChanging` (missing means never changing) |
 | Mouseover Macros | macro API | `C_SpellBook` (missing means an empty spellbook: no name correction, no picker list; typed names are used as typed) |
@@ -321,14 +321,16 @@ Only `BagRules.lua` reads the saved settings; the other files get what they need
 - `BagPlan.lua`: groups, group order, the sort comparison and the planners for merges, fills and swaps. No game API.
 - `BagRulesCore.lua`: scans the bags, reads items and equipment sets, and picks each item's group.
 - `BagSort.lua`: the move engine. Sends the planned moves step by step, and reports the result.
-- `BagRules.lua`: settings, log, which slots to sort and in what order, preview, probe, bank deposit, the button and commands.
+- `BagRules.lua`: settings, log, which slots to sort and in what order (bags and bank), preview, probe, bank deposit, the buttons and commands.
 
 Settings (`EspiUtilsAccountDB.bags`):
 
 | Name | Default | Effect |
 |---|---|---|
 | `enabled` | true | the Clean Up button uses this sort (off: Blizzard's) |
-| `depositReagents` | false | Clean Up with the bank open first deposits crafting reagents (not from bags set to "Ignore this bag"), then sorts |
+| `bank` | true | the bank's Clean Up button uses this sort (off: Blizzard's) |
+| `mergeBank` | true | partial stacks in the bags top up partial stacks in the open bank, in both the bag and the bank sort |
+| `depositReagents` | false | the bags' Clean Up with the bank open first deposits crafting reagents (not from bags set to "Ignore this bag"), then sorts |
 | `hearthFirst` | false | group the standard Hearthstone separately (key name kept for saved settings) |
 | `camping` | true | camping items get their own group |
 | `tools` | true | profession and rogue tools get their own group |
@@ -349,18 +351,20 @@ Default order: Bottom = Conjured, Junk, Bound Gear (9, 10, 11); Top = the rest i
 
 Order validation at load: valid only if both sides are tables without holes or stray keys, every entry is a known, unique group number. Groups missing from a valid order (added in a later version) are appended to Top. An invalid order is replaced by the default (unpinned layout only if the old `pinBound` was `false`). Obsolete `pinBound` and `questToJunk` are removed; `questToJunk` placed Quest Items right after Junk when it was on, Junk was on, and the order was invalid or Quest Items was new.
 
-Commands: `/espiutils bags [sort | stop | preview | on | off | quest | hearth | camping | tools | sets | toys | heirloom | conjured | bound | junk | log | debug | probe | help]`.
+Commands: `/espiutils bags [sort | bank | stop | preview | on | off | quest | hearth | camping | tools | sets | toys | heirloom | conjured | bound | junk | log | debug | probe | help]`.
 
-- `sort` sorts now; `stop` cancels, also while the sort waits for a reagent deposit; `preview` prints counts per group in order, moves nothing. `sort` and `preview` open combined bags if closed, and refuse when that is needed in combat. Clean Up clicks while a sort waits for a deposit do nothing.
+- `bank` sorts the open bank, else says "open your bank first"; while a sort waits for a deposit it says "already sorting". `sort` sorts now; `stop` cancels, also while the sort waits for a reagent deposit; `preview` prints counts per group in order, moves nothing. `sort` and `preview` open combined bags if closed, and refuse when that is needed in combat. Clean Up clicks while a sort waits for a deposit do nothing.
 - `on`/`off` set `enabled`. Group words toggle that group's setting and say so. `debug` toggles. `log` prints the last 15 lines. `probe` lists missing client APIs. `help`/unknown word prints state plus help.
-- Shift-click Clean Up always runs Blizzard's sort; the button tooltip says so while enabled.
+- Shift-click on either Clean Up button always runs Blizzard's sort; the tooltip says so while its setting is on. A plain click on the bank's skips Blizzard's confirmation.
 
 Sort rules:
 
 - Refused in combat, with an item on the cursor, with no ItemLocation API, with no bags to sort, or while already sorting. Combat starting mid-sort stops it.
 - General bags sort as one region in display order. The reagent bag and profession bags sort within themselves. Bags set to "Ignore this bag" are left alone.
 - Within a group, items sort by equipment slot, type, quality (best first), item level (highest first), then name. Equipment Sets go set by set first. Tradeable Gear goes by required level first (lowest first, no requirement counts as 0), read from the item link, as copies of one item can differ. That covers Warbound gear, and bound gear when Bound Gear is off.
-- Partial stacks are merged. Items in general bags move into free slots of reagent/profession bags they fit, except Camping items and bags.
+- Bank: sorts the bank type on screen (character or warband). Each tab sorts within itself; where the bank holds bags (`C_Bank.ShouldUsePlayerBagsInBank`, WoW Forever) the plain ones sort as one region and profession bags alone. Tabs with the `DisableAutoSort` flag are left alone.
+- Closing the bank stops a bank sort. A bag sort goes on without the bank.
+- Partial stacks are merged inside each region first, then across regions: general bags into reagent/profession bags, in a bank sort also later bank tabs into earlier ones and the bank's plain bags into its profession bags, and with `mergeBank` on, any bag into the open bank. Stacks from different regions that the game swaps instead of merging are swapped back. Only existing partial stacks are topped up; full stacks stay. Items that are refundable, or that the bank type doesn't allow, stay out of the bank. Items in general bags move into free slots of reagent/profession bags they fit, except Camping items and bags.
 - An item whose data or tooltip has not loaded is sorted by what is known, and read again on every later step of that sort. It never keeps a sort running.
 - Items that arrive, leave or change while a sort runs are sorted in, including one that lands in a slot the sort just emptied.
 - Engine: one step per 0.05 s; waits up to 3 s for item locks. A step issues at most 12 moves (merges, fills and swaps together); a pass that needs more carries on in the next step. At most 60 passes and 600 steps (lock waits not counted).
@@ -483,7 +487,7 @@ What the addon deliberately does not do, as far as the code, README and CHANGELO
 - Food does not remind on a flight path or when the bags hold no food that gives Well Fed. It does not track other consumables.
 - Rebuff does not track classes without an entry in its table, and it reports nothing for a gone Paladin blessing. It never casts for the player.
 - Rebuff and Food show nothing when the client hides aura data.
-- Bag Rules does not sort in combat, does not touch bags marked "Ignore this bag", and never overrides Shift-click Clean Up. It does not delete or sell anything.
+- Bag Rules does not sort in combat, does not touch bags marked "Ignore this bag" or bank tabs left out of Clean Up, and never overrides Shift-click Clean Up. It does not delete or sell anything.
 - Quest sort does not add or remove tracked quests when automatic (only `sort` and `keepeasy` change what is tracked), and does not change tracker order in combat.
 - Raw Materials does not craft anything, and does not know recipes of a profession you have not opened on this character.
 - Mouseover Macros does not touch macros it did not write, and does not manage account macros.

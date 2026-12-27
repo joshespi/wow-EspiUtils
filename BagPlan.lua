@@ -153,46 +153,86 @@ end
 -- afterwards } to a list, touching a slot at most once. recs holds a region's records by
 -- position, as Scan returns them; snaps holds the recs of each region.
 
--- earliest stack to merge into and a later one to pick up, skipping pairs the game refused
-local function PickPair(region, g, tried)
-    for a = 1, #g - 1 do
-        local refused = tried[region.slots[g[a]]]
-        for b = #g, a + 1, -1 do
-            if not (refused and refused[region.slots[g[b]]]) then return g[b], g[a] end
+-- Adds the region's unlocked partial stacks to groups, one group per link; order lists the groups
+-- as first seen. By link, not itemID: the same item with different links may not stack.
+local function AddPartials(groups, order, region, recs)
+    for i = 1, region.n do
+        local r = recs[i]
+        if r and not r.locked and r.maxStack and r.count < r.maxStack then
+            local g = groups[r.link]
+            if not g then
+                g = {}
+                groups[r.link] = g
+                order[#order + 1] = g
+            end
+            g[#g + 1] = { region = region, slot = region.slots[i], rec = r }
         end
     end
 end
 
--- Plans one merge per item. tried[to][from] marks the slot pairs the game refused.
--- Grouped by link, not itemID: the same item with different links may not stack.
-local function PlanMerges(region, recs, tried, plan)
-    local groups, order = {}, {}
-    for i = 1, region.n do
-        local r = recs[i]
-        if r and not r.locked then
-            local max = r.maxStack
-            if max and r.count < max then
-                local g = groups[r.link]
-                if not g then
-                    g = { max = max, link = r.link }
-                    groups[r.link] = g
-                    order[#order + 1] = g
-                end
-                g[#g + 1] = i
+-- The stack to pick up (the latest that can go there) and the one to top up (the earliest that can
+-- take another). Skips pairs the game refused, and those allowed(from, to), when given, rules out.
+local function PickPair(g, tried, allowed)
+    for a = 1, #g - 1 do
+        local to = g[a]
+        local refused = tried[to.slot]
+        for b = #g, a + 1, -1 do
+            local from = g[b]
+            if not (refused and refused[from.slot]) and (not allowed or allowed(from, to)) then
+                return from, to
             end
         end
     end
+end
 
+-- The move that tops up the stack to with the stack from, both of the same item. When it picks up a
+-- whole stack from another region, undo is the move that swaps the two back, for when the game
+-- swaps them instead of merging.
+local function MergeMove(from, to)
+    local a, b = from.rec, to.rec
+    local sent = math.min(a.count, b.maxStack - b.count)
+    local left = a.count - sent
+    return { from = from.slot, to = to.slot, amount = left > 0 and sent or nil,
+        fromKey = left > 0 and Key(a.link, left) or "", toKey = Key(b.link, b.count + sent),
+        undo = left == 0 and from.region ~= to.region
+            and { from = to.slot, to = from.slot, fromKey = b.key, toKey = a.key } or nil }
+end
+
+-- one merge per group
+local function PlanPairs(order, tried, plan, allowed)
     for _, g in ipairs(order) do
-        local si, di = PickPair(region, g, tried)
-        if si then
-            local have, add = recs[di].count, recs[si].count
-            local sent = math.min(add, g.max - have)
-            plan[#plan + 1] = { from = region.slots[si], to = region.slots[di],
-                amount = sent < add and sent or nil,
-                fromKey = sent < add and Key(g.link, add - sent) or "", toKey = Key(g.link, have + sent) }
+        local from, to = PickPair(g, tried, allowed)
+        if from then plan[#plan + 1] = MergeMove(from, to) end
+    end
+end
+
+-- Plans one merge per item. tried[to][from] marks the slot pairs the game refused.
+local function PlanMerges(region, recs, tried, plan)
+    local groups, order = {}, {}
+    AddPartials(groups, order, region, recs)
+    PlanPairs(order, tried, plan)
+end
+
+-- Two mergeOnly regions leave each other alone. region.accepts(slot), when set, says whether an
+-- item from another region may go there.
+local function CanCross(from, to)
+    return from.region ~= to.region and not (from.region.mergeOnly and to.region.mergeOnly)
+        and (not to.region.accepts or to.region.accepts(from.slot))
+end
+
+-- region.mergeRank: partial stacks go to the region with the lowest. Special: takes certain items only.
+local RANK = { BANK_SPECIAL = 1, BANK = 2, SPECIAL = 3, GENERAL = 4 }
+
+-- Plans one merge per item between regions, for once PlanMerges has nothing left inside them.
+-- Stacks go to the region with the lowest mergeRank; equal ranks go by region order.
+local function PlanCrossMerges(regions, snaps, tried, plan)
+    local groups, order = {}, {}
+    for rank = RANK.BANK_SPECIAL, RANK.GENERAL do
+        for i, region in ipairs(regions) do
+            if region.mergeRank == rank then AddPartials(groups, order, region, snaps[i]) end
         end
     end
+    PlanPairs(order, tried, plan, CanCross)
 end
 
 -- Per key, the unlocked slots holding it that aren't already where they belong, in slot order.
@@ -269,14 +309,15 @@ end
 -- is tried once per item and sort, so an item the bag refuses can't loop: fillTried holds the
 -- ids of the moves already sent.
 local function PlanFills(regions, snaps, fillTried, plan)
-    -- BuildRegions puts the general region first when there is one
+    -- only the first region is a source: the general bags, or the bank's plain bags or first tab
     local general, gsnap = regions[1], snaps[1]
     if not general.general then return end
 
     local planned = {} -- general positions already in this plan, for another special bag
     for ri = 2, #regions do
         local special, rsnap, free = regions[ri], snaps[ri], 1
-        for i = 1, general.n do
+        -- other bank tabs, and regions only merged with, take no new items
+        for i = 1, (special.general or special.mergeOnly) and 0 or general.n do
             local r = gsnap[i]
             if r and not r.locked and not planned[i] and FitsBag(special, r) then
                 local s = general.slots[i]
@@ -330,6 +371,7 @@ EspiUtils.BagPlan = {
     },
     SECTIONS = SECTIONS,
     SIDES = SIDES,
+    RANK = RANK,
     DefaultOrder = DefaultOrder,
     NormalizeOrder = NormalizeOrder,
     FindSection = FindSection,
@@ -339,6 +381,7 @@ EspiUtils.BagPlan = {
     Key = Key,
     BuildDesired = BuildDesired,
     PlanMerges = PlanMerges,
+    PlanCrossMerges = PlanCrossMerges,
     PlanFills = PlanFills,
     PlanOrder = PlanOrder,
 }

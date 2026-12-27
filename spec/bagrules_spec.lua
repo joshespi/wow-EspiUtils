@@ -82,20 +82,20 @@ end
 
 local function LastLog() return db.log[#db.log] end
 
--- Sorts to the end with the chat command. Every item must still be there, and the result line
--- must count each drop the fake saw.
-local function Sort()
-    local before = bags:Totals()
-    addon.HandleBagsCommand("sort")
+-- Runs a sort to the end. Every item must still be there, and the result line must count each
+-- drop the fake saw. start starts it; without it the chat command does.
+local function Sort(start)
+    local before, drops = bags:Totals(), bags.drops
+    if start then start() else addon.HandleBagsCommand("sort") end
     local ticks = bags:Run()
     assert.are.same(before, bags:Totals())
     assert.is_nil(bags.cursor)
     local moves, merges = LastLog():match("^sorted: (%d+) moves, (%d+) merges")
     if moves then
-        assert.are.equal(bags.drops, moves + merges)
+        assert.are.equal(bags.drops - drops, moves + merges)
     else
         assert.are.equal("already sorted", LastLog():match("^already sorted"))
-        assert.are.equal(0, bags.drops)
+        assert.are.equal(drops, bags.drops)
     end
     return ticks
 end
@@ -852,18 +852,18 @@ describe("bag sort", function()
 
     describe("probe", function()
         it("lists each missing API, then how many, in chat and the log", function()
-            Setup({ slots = { [0] = 1 } })
+            Setup({ slots = { [0] = 1 }, bankTabs = {} })
             addon.HandleBagsCommand("probe")
             local want = { "MISSING ContainerFrameCombinedBags", "MISSING ContainerFrameSettingsManager",
-                "probe on interface 120000: 2 of 34 missing" }
+                "probe on interface 120000: 2 of 42 missing" }
             assert.are.same(want, addon.messages)
             assert.are.same(want, db.log)
         end)
 
         it("reports only the count when nothing is missing", function()
-            Setup({ slots = { [0] = 1 }, combined = true })
+            Setup({ slots = { [0] = 1 }, combined = true, bankTabs = {} })
             addon.HandleBagsCommand("probe")
-            assert.are.same({ "probe on interface 120000: 0 of 34 missing" }, addon.messages)
+            assert.are.same({ "probe on interface 120000: 0 of 42 missing" }, addon.messages)
         end)
     end)
 
@@ -977,6 +977,230 @@ describe("bag sort", function()
             bags:Run()
             assert.are.same({}, bags.bank)
             assert.are.equal("330 331 390x2 - -", bags:Show(0))
+        end)
+    end)
+
+    describe("merging across bags", function()
+        it("tops up a full reagent bag from the general bags", function()
+            Setup({ slots = { [0] = 3, [R] = 1 }, fill = { [0] = { { ORE, 15 } }, [R] = { { ORE, 12 } } } })
+            Sort()
+            assert.are.equal("391x20", bags:Show(R))
+            assert.are.equal("391x7 - -", bags:Show(0))
+        end)
+    end)
+
+    describe("bank", function()
+        local LOW, MID, HIGH = 501, 502, 503
+        local T1, T2, W1 = 6, 7, 15
+        local defs = {}
+        for id, level in pairs({ [LOW] = 10, [MID] = 20, [HIGH] = 30 }) do
+            defs[id] = { name = "Gear " .. id, classID = ARMOR, equipLoc = "INVTYPE_HEAD", minLevel = level }
+        end
+
+        -- fill and more: the bank's and bags' contents, and other options
+        local function AtBank(fill, more, bankType)
+            local opts = { slots = { [0] = 4, [T1] = 4, [T2] = 4, [W1] = 4 }, defs = defs, fill = fill,
+                bankTabs = { [0] = { T1, T2 }, [2] = { W1 } } }
+            for k, v in pairs(more or {}) do opts[k] = v end
+            Setup(opts)
+            bags:OpenBank(bankType)
+        end
+
+        local function ClickBank() Sort(function() bags:ClickBank() end) end
+
+        it("sorts gear by level, each tab within itself, and leaves the bags alone", function()
+            AtBank({ [0] = { CARROT, APPLE }, [T1] = { HIGH, RAG, LOW }, [T2] = { MID, BREAD, LOW }, [W1] = { HIGH, LOW } })
+            ClickBank()
+            assert.are.equal("501 503 - 370", bags:Show(T1))
+            assert.are.equal("331 501 502 -", bags:Show(T2))
+            assert.are.equal("503 501 - -", bags:Show(W1))
+            assert.are.equal("332 330 - -", bags:Show(0))
+            assert.are.equal(0, bags.blizzardBankSorts)
+        end)
+
+        it("sorts the warband bank when that is on screen", function()
+            AtBank({ [T1] = { HIGH, LOW }, [W1] = { HIGH, LOW } }, nil, 2)
+            ClickBank()
+            assert.are.equal("503 501 - -", bags:Show(T1))
+            assert.are.equal("501 503 - -", bags:Show(W1))
+        end)
+
+        it("sorts a bank of bags as one grid, with profession bags alone", function()
+            AtBank({ [T1] = { HIGH, MID }, [T2] = { LOW, { HERB, 3 } }, [8] = { false, { HERB, 2 } } },
+                { bankGrid = true, slots = { [0] = 4, [T1] = 2, [T2] = 3, [8] = 2 }, families = { [8] = HERBS },
+                    bankTabs = { [0] = { T1, T2, 8 } } })
+            ClickBank()
+            assert.are.equal("501 502", bags:Show(T1))
+            assert.are.equal("503 - -", bags:Show(T2))
+            assert.are.equal("390x5 -", bags:Show(8))
+        end)
+
+        it("leaves ignored tabs alone, their stacks too", function()
+            AtBank({ [0] = { { APPLE, 3 } }, [T1] = { HIGH, LOW, { APPLE, 5 } }, [T2] = { HIGH, LOW } },
+                { bankIgnored = { [T1] = true } })
+            ClickBank()
+            assert.are.equal("503 501 330x5 -", bags:Show(T1))
+            assert.are.equal("501 503 - -", bags:Show(T2))
+            assert.are.equal("330x3 - - -", bags:Show(0))
+        end)
+
+        it("takes partial stacks from the bags and later tabs, with either button", function()
+            for _, click in ipairs({ "Click", "ClickBank" }) do
+                AtBank({ [0] = { { APPLE, 20 }, { APPLE, 8 }, { BREAD, 4 } }, [T1] = { { APPLE, 15 } }, [T2] = { CARROT } })
+                bags[click](bags)
+                bags:Run()
+                assert.are.equal("330x20 - - -", bags:Show(T1))
+                assert.are.equal("332 - - -", bags:Show(T2))
+                assert.are.equal("330x20 330x3 331x4 -", bags:Show(0))
+            end
+            AtBank({ [T1] = { { APPLE, 5 } }, [T2] = { { APPLE, 6 } } })
+            ClickBank()
+            assert.are.equal("330x11 - - -", bags:Show(T1))
+            assert.are.equal("- - - -", bags:Show(T2))
+        end)
+
+        it("doesn't sort the bank or merge its tabs from the bags' button", function()
+            AtBank({ [0] = { BREAD, APPLE }, [T1] = { HIGH, LOW, { CARROT, 5 } }, [T2] = { { CARROT, 5 } } })
+            Sort()
+            assert.are.equal("330 331 - -", bags:Show(0))
+            assert.are.equal("503 501 332x5 -", bags:Show(T1))
+            assert.are.equal("332x5 - - -", bags:Show(T2))
+        end)
+
+        it("keeps stacks apart with the setting off, or when the item isn't allowed", function()
+            for _, more in ipairs({ { saved = { mergeBank = false } }, { bankRefuses = { [APPLE] = true } },
+                { refundable = { [APPLE] = true } } }) do
+                AtBank({ [0] = { { APPLE, 8 } }, [T1] = { { APPLE, 5 } } }, more)
+                ClickBank()
+                bags:Click()
+                bags:Run()
+                assert.are.equal("330x5 - - -", bags:Show(T1))
+                assert.are.equal("330x8 - - -", bags:Show(0))
+            end
+        end)
+
+        it("gives up on stacks that won't merge, and leaves them where they were", function()
+            local more = { defs = { [430] = { name = "Odd", maxStack = 20, noMerge = true } } }
+            AtBank({ [0] = { { 430, 8 } }, [T1] = { { 430, 5 } } }, more)
+            ClickBank()
+            assert.is_truthy(LastLog():find("^sorted: 1 moves, 1 merges"), LastLog())
+            assert.are.equal("430x5 - - -", bags:Show(T1))
+            assert.are.equal("430x8 - - -", bags:Show(0))
+        end)
+
+        it("merges bank tabs into each other with the setting off", function()
+            AtBank({ [T1] = { { APPLE, 5 } }, [T2] = { { APPLE, 6 } } }, { saved = { mergeBank = false } })
+            ClickBank()
+            assert.are.equal("330x11 - - -", bags:Show(T1))
+            assert.are.equal("- - - -", bags:Show(T2))
+        end)
+
+        it("tops up a full profession bag in the bank from its plain bags", function()
+            AtBank({ [T1] = { { HERB, 15 } }, [8] = { { HERB, 12 } } }, { bankGrid = true,
+                slots = { [0] = 4, [T1] = 2, [8] = 1 }, families = { [8] = HERBS }, bankTabs = { [0] = { T1, 8 } } })
+            ClickBank()
+            assert.are.equal("390x20", bags:Show(8))
+            assert.are.equal("390x7 -", bags:Show(T1))
+        end)
+
+        it("leaves ignored bags out of the merging", function()
+            AtBank({ [0] = { { APPLE, 3 } }, [T1] = { { APPLE, 5 } } }, { ignored = { [0] = true } })
+            ClickBank()
+            assert.are.equal("330x5 - - -", bags:Show(T1))
+            assert.are.equal("330x3 - - -", bags:Show(0))
+        end)
+
+        it("stays out of a bank whose API is missing or incomplete", function()
+            for _, name in ipairs({ "CanUseBank", "FetchPurchasedBankTabData", "IsItemAllowedInBankType", "all" }) do
+                AtBank({ [0] = { BREAD, { APPLE, 3 } }, [T1] = { { APPLE, 5 } } })
+                if name == "all" then _G.C_Bank, _G.BankPanel = nil, nil else _G.C_Bank[name] = nil end
+                Sort()
+                assert.are.equal("330x3 331 - -", bags:Show(0))
+                assert.are.equal("330x5 - - -", bags:Show(T1))
+                addon.HandleBagsCommand("bank")
+                assert.are.equal("open your bank first", LastLog())
+            end
+        end)
+
+        it("stops when a warband-only bank closes", function()
+            AtBank({ [W1] = { HIGH, MID, LOW } }, nil, 2)
+            bags:ClickBank()
+            bags:Tick()
+            bags.bankType = nil
+            bags:Fire("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", fakebags.ACCOUNT_BANKER)
+            assert.is_true(bags:Idle())
+            assert.is_truthy(LastLog():find("^sort stopped: the bank was closed"), LastLog())
+        end)
+
+        it("closing it before the first step stops a bank sort", function()
+            AtBank({ [T1] = { HIGH, LOW } })
+            bags:ClickBank()
+            bags:CloseBank()
+            assert.is_true(bags:Idle())
+            assert.is_truthy(LastLog():find("^sort stopped: the bank was closed"), LastLog())
+        end)
+
+        it("the command waits its turn while a sort waits for a deposit", function()
+            AtBank({ [0] = { BREAD, { HERB, 5 }, APPLE }, [T1] = { HIGH, LOW } }, { saved = { depositReagents = true } })
+            bags:Click()
+            addon.HandleBagsCommand("bank")
+            assert.are.equal("already sorting", LastLog())
+            bags:Run()
+            assert.are.equal("330 331 - -", bags:Show(0))
+            assert.are.equal("503 501 - -", bags:Show(T1))
+        end)
+
+        it("names the Shift-click in the tooltip only while the setting is on", function()
+            AtBank({})
+            local lines = {}
+            _G.GameTooltip = { AddLine = function(_, text) lines[#lines + 1] = text end, Show = function() end }
+            bags.bankButton.scripts.OnEnter(bags.bankButton)
+            addon.Bags.Set("bank", false)
+            bags.bankButton.scripts.OnEnter(bags.bankButton)
+            assert.are.same({ "Espi Utils: Shift-click for Blizzard sort" }, lines)
+        end)
+
+        it("closing it stops a bank sort", function()
+            AtBank({ [T1] = { HIGH, MID, LOW } })
+            bags:ClickBank()
+            bags:Tick()
+            bags:CloseBank()
+            assert.is_true(bags:Idle())
+            assert.is_truthy(LastLog():find("^sort stopped: the bank was closed"), LastLog())
+        end)
+
+        it("closing it lets a bag sort finish", function()
+            AtBank({ [0] = { BREAD, { APPLE, 3 } }, [T1] = { { APPLE, 5 } } })
+            local before = bags:Totals()
+            bags:Click()
+            bags:Tick()
+            bags:CloseBank()
+            bags:Run()
+            assert.are.same(before, bags:Totals())
+            assert.are.equal("330x8 - - -", bags:Show(T1))
+            assert.are.equal("331 - - -", bags:Show(0))
+            assert.is_truthy(LastLog():find("^sorted: "), LastLog())
+        end)
+
+        it("runs Blizzard's sort on Shift-click or with the setting off", function()
+            AtBank({ [T1] = { HIGH, LOW } })
+            bags.shift = true
+            bags:ClickBank()
+            bags.shift = false
+            addon.Bags.Set("bank", false)
+            bags:ClickBank()
+            assert.are.equal(2, bags.blizzardBankSorts)
+            assert.is_true(bags:Idle())
+        end)
+
+        it("sorts with the command, which needs the bank open", function()
+            AtBank({ [T1] = { HIGH, LOW } })
+            addon.HandleBagsCommand("bank")
+            bags:Run()
+            assert.are.equal("501 503 - -", bags:Show(T1))
+            bags:CloseBank()
+            addon.HandleBagsCommand("bank")
+            assert.are.equal("open your bank first", LastLog())
         end)
     end)
 

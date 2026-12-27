@@ -44,9 +44,13 @@ By default, Top contains Hearthstone (off by default), Camping, Tools, Equipment
 
 Tradeable Gear sorts by the level needed to equip it, lowest first. Equipment Sets sort set by set, then by equipment slot. Other gear groups sort by equipment slot.
 
-Partial stacks are merged, the reagent and profession bags sort within themselves, and bags set to "Ignore this bag" are left alone. Shift-click Clean Up for Blizzard's sort.
+Partial stacks are merged, also from your general bags into the reagent and profession bags. Those bags sort within themselves, and bags set to "Ignore this bag" are left alone. Shift-click Clean Up for Blizzard's sort.
 
-`/espiutils bags [sort | stop | preview | on | off | quest | hearth | camping | tools | sets | toys | heirloom | conjured | bound | junk | log | debug | probe]`
+The bank's Clean Up button sorts the open character or warband bank by the same groups and order. On retail each tab sorts within itself, so items stay in the tab you put them in, except partial stacks, which combine across tabs. On WoW Forever the bank's bags sort as one. Tabs set to be ignored by Clean Up are left alone. Shift-click runs Blizzard's sort.
+
+While the bank is open, either Clean Up button also tops up partial stacks in the bank with partial stacks from your bags, including food and potions. Turn off "Combine stacks with the open bank" on the Bag Rules page to keep them apart.
+
+`/espiutils bags [sort | bank | stop | preview | on | off | quest | hearth | camping | tools | sets | toys | heirloom | conjured | bound | junk | log | debug | probe]`
 
 Each group can be switched off with its checkbox on the Bag Rules page or with its command (`hearth`, `camping`, `tools`, `sets`, `toys`, `heirloom`, `conjured`, `bound`, `junk`, `quest`).
 

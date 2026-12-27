@@ -1,4 +1,4 @@
--- The bag sort module: settings, log, which slots to sort, preview, bank deposit, the Clean Up button
+-- The bag sort module: settings, log, which slots to sort, preview, bank deposit, the Clean Up buttons
 -- and commands. BagPlan.lua plans the moves and BagSort.lua runs them.
 
 local _, EspiUtils = ...
@@ -10,6 +10,8 @@ local LOG_SHOW = 15        -- lines "/espiutils bags log" prints
 
 local defaults = {
     enabled = true,  -- Clean Up button uses the Espi Utils sort
+    bank = true,     -- the bank's Clean Up button uses the Espi Utils sort
+    mergeBank = true, -- partial stacks in the bags top up the open bank's
     depositReagents = false, -- Clean Up at an open bank deposits crafting reagents first
     hearthFirst = false, -- group the standard Hearthstone separately (key kept for saved settings)
     camping = true,  -- camping items get their own section at the front
@@ -28,7 +30,7 @@ local db
 
 -- all loaded first (see the TOC)
 local Plan, Core, BagSort = EspiUtils.BagPlan, EspiUtils.BagRulesCore, EspiUtils.BagSort
-local SECTIONS, SIDES = Plan.SECTIONS, Plan.SIDES
+local SECTIONS, SIDES, RANK = Plan.SECTIONS, Plan.SIDES, Plan.RANK
 local SETGEAR, JUNK, QUEST = Plan.ID.SETGEAR, Plan.ID.JUNK, Plan.ID.QUEST
 local BuildSets, StaticInfo = Core.BuildSets, Core.StaticInfo
 
@@ -122,8 +124,9 @@ local function AllSlots(bag)
     return slots
 end
 
-local function NewRegion(slots, general, label)
-    return { slots = slots, n = #slots, general = general, label = label }
+-- family: the item types the bag accepts (0: no restriction)
+local function NewRegion(slots, general, label, family)
+    return { slots = slots, n = #slots, general = general, label = label, family = family or 0 }
 end
 
 -- the general bags share one region (first, in display order); reagent and profession bags sort alone
@@ -136,9 +139,9 @@ local function BuildRegions()
             if bag ~= Enum.BagIndex.ReagentBag and (family or 0) == 0 then
                 for _, s in ipairs(slots) do general[#general + 1] = s end
             else
-                local region = NewRegion(slots, false, ("bag %d: %d slots"):format(bag, #slots))
+                local region = NewRegion(slots, false, ("bag %d: %d slots"):format(bag, #slots), family)
                 region.reagent = bag == Enum.BagIndex.ReagentBag
-                region.family = family or 0 -- item types the bag accepts (0: no restriction)
+                region.mergeRank = RANK.SPECIAL
                 regions[#regions + 1] = region
             end
         end
@@ -146,9 +149,67 @@ local function BuildRegions()
     if #general > 0 then
         local slots, order, fallback = DisplayOrder(general)
         local label = ("general %d slots (%s)"):format(#slots, order or "fallback: " .. fallback)
-        table.insert(regions, 1, NewRegion(slots, true, label))
+        local region = NewRegion(slots, true, label)
+        region.mergeRank = RANK.GENERAL
+        table.insert(regions, 1, region)
     end
     return regions
+end
+
+-- The bank type on screen (character or warband), or nil when no bank is open for use.
+local function OpenBankType()
+    local B = C_Bank
+    if not (B and B.CanUseBank and B.FetchPurchasedBankTabData and B.IsItemAllowedInBankType) then return nil end
+    if not (BankPanel and BankPanel.GetActiveBankType and BankPanel:IsVisible()) then return nil end
+    local bankType = BankPanel:GetActiveBankType()
+    return bankType and B.CanUseBank(bankType) and bankType or nil
+end
+
+-- whether the game lets the item in the bag slot into the bank without asking the player first
+local itemLoc = ItemLocation and ItemLocation:CreateEmpty()
+local function AllowedInBank(bankType, s)
+    itemLoc:SetBagAndSlot(s.bag, s.slot)
+    if C_Item.CanBeRefunded and C_Item.CanBeRefunded(itemLoc) then return false end
+    return C_Bank.IsItemAllowedInBankType(bankType, itemLoc)
+end
+
+-- The open bank's tabs. Each retail tab sorts alone, so items stay in the tab the player chose.
+-- Where the bank holds bags instead (WoW Forever), it shows them as one grid: the plain ones
+-- share one region, first, and profession bags sort alone.
+local function BuildBankRegions(bankType)
+    local regions, general = {}, {}
+    local oneGrid = C_Bank.ShouldUsePlayerBagsInBank and C_Bank.ShouldUsePlayerBagsInBank()
+    for index, tab in ipairs(C_Bank.FetchPurchasedBankTabData(bankType) or {}) do
+        local slots = AllSlots(tab.ID)
+        if #slots > 0 and bit.band(tab.depositFlags or 0, Enum.BagSlotFlags.DisableAutoSort) == 0 then
+            local _, family = C_Container.GetContainerNumFreeSlots(tab.ID)
+            family = family or 0
+            if oneGrid and family == 0 then
+                for _, s in ipairs(slots) do general[#general + 1] = s end
+            else
+                regions[#regions + 1] = NewRegion(slots, family == 0,
+                    ("bank tab %d: %d slots"):format(index, #slots), family)
+            end
+        end
+    end
+    if #general > 0 then
+        table.insert(regions, 1, NewRegion(general, true, ("bank %d slots"):format(#general)))
+    end
+    local function Accepts(s) return AllowedInBank(bankType, s) end
+    for _, region in ipairs(regions) do
+        region.bank, region.accepts = true, Accepts
+        region.mergeRank = region.general and RANK.BANK or RANK.BANK_SPECIAL
+    end
+    return regions
+end
+
+-- Adds others to regions for their partial stacks only: they aren't sorted. Not general, so
+-- Classify skips the checks that only matter for sorting.
+local function AddMergeOnly(regions, others)
+    for _, region in ipairs(others) do
+        region.mergeOnly, region.general = true, false
+        regions[#regions + 1] = region
+    end
 end
 
 -- Start a sort -------------------------------------------------------------
@@ -169,37 +230,32 @@ local function CurrentRules()
     return rules
 end
 
--- onDone(result, locked): runs when the sort finishes, after the result is logged, with the
--- result line and the locked-items note (nil when none). Without it the sort stays quiet (the
--- Clean Up click): chat gets the result only with debug on, and otherwise just the locked note.
-local function Sort(onDone)
+-- Says why no sort can start now, if so.
+local function CanStart()
     if BagSort.IsRunning() then
         Say("already sorting")
-        return
+        return false
     end
-    if not Supported() then return end
+    if not Supported() then return false end
     if InCombatLockdown() then
         Say("can't sort in combat")
-        return
+        return false
     end
     if GetCursorInfo() then
         Say("drop the item on your cursor first")
-        return
+        return false
     end
-    -- the fallback order would fight the next sort made with the bags open
-    -- (WithBagsShown opens them for the button and command, so this is only a guard)
-    if CombinedBagsClosed() then
-        Say("open your bags first")
-        return
-    end
-    local regions = BuildRegions()
-    if #regions == 0 then
-        Say("no bags to sort")
-        return
-    end
+    return true
+end
 
+-- onDone(result, locked): runs when the sort finishes, after the result is logged, with the
+-- result line and the locked-items note (nil when none). Without it the sort stays quiet (the
+-- Clean Up click): chat gets the result only with debug on, and otherwise just the locked note.
+local function StartSort(regions, onDone)
     local labels = {}
-    for _, region in ipairs(regions) do labels[#labels + 1] = region.label end
+    for _, region in ipairs(regions) do
+        if not region.mergeOnly then labels[#labels + 1] = region.label end
+    end
     Log("sort: " .. table.concat(labels, ", "))
     if db.debug then
         Print("sorting... /espiutils bags stop to cancel")
@@ -221,6 +277,42 @@ local function Sort(onDone)
             end
         end,
     })
+end
+
+-- Sorts the bags; their partial stacks also top up those in the open bank.
+local function Sort(onDone)
+    if not CanStart() then return end
+    -- the fallback order would fight the next sort made with the bags open
+    -- (WithBagsShown opens them for the button and command, so this is only a guard)
+    if CombinedBagsClosed() then
+        Say("open your bags first")
+        return
+    end
+    local regions = BuildRegions()
+    if #regions == 0 then
+        Say("no bags to sort")
+        return
+    end
+    local bankType = db.mergeBank and OpenBankType()
+    if bankType then AddMergeOnly(regions, BuildBankRegions(bankType)) end
+    StartSort(regions, onDone)
+end
+
+-- Sorts the bank on screen; partial stacks in the bags also top up those in it.
+local function SortBank(onDone)
+    if not CanStart() then return end
+    local bankType = OpenBankType()
+    if not bankType then
+        Say("open your bank first")
+        return
+    end
+    local regions = BuildBankRegions(bankType)
+    if #regions == 0 then
+        Say("no bank tabs to sort")
+        return
+    end
+    if db.mergeBank then AddMergeOnly(regions, BuildRegions()) end
+    StartSort(regions, onDone)
 end
 
 -- Preview -------------------------------------------------------------------
@@ -295,7 +387,7 @@ local function PreviewNow() WithBagsShown(Preview) end
 
 -- reports which APIs this client has, so unsupported ones can be worked around
 local function Probe()
-    local C, I = C_Container or {}, C_Item or {}
+    local C, I, B = C_Container or {}, C_Item or {}, C_Bank or {}
     local checks = {
         { "C_Container", C_Container }, { "C_Container.GetContainerItemInfo", C.GetContainerItemInfo },
         { "C_Container.PickupContainerItem", C.PickupContainerItem },
@@ -314,6 +406,13 @@ local function Probe()
         { "C_Item.IsBoundToAccountUntilEquip", I.IsBoundToAccountUntilEquip },
         { "ItemLocation", ItemLocation },
         { "C_TooltipInfo.GetBagItem", C_TooltipInfo and C_TooltipInfo.GetBagItem },
+        { "C_Item.CanBeRefunded", I.CanBeRefunded },
+        { "C_Bank", C_Bank }, { "C_Bank.CanUseBank", B.CanUseBank },
+        { "C_Bank.FetchPurchasedBankTabData", B.FetchPurchasedBankTabData },
+        { "C_Bank.IsItemAllowedInBankType", B.IsItemAllowedInBankType },
+        { "C_Bank.ShouldUsePlayerBagsInBank", B.ShouldUsePlayerBagsInBank },
+        { "BankPanel.GetActiveBankType", BankPanel and BankPanel.GetActiveBankType },
+        { "BankPanel.AutoSortButton", BankPanel and BankPanel.AutoSortButton },
         { "C_EquipmentSet", C_EquipmentSet }, { "C_Timer.NewTicker", C_Timer and C_Timer.NewTicker },
         { "Enum.BagIndex", Enum and Enum.BagIndex },
         { "Enum.BagIndex.ReagentBag", Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag },
@@ -383,43 +482,60 @@ end
 
 -- Button hook ---------------------------------------------------------------
 
-local function HookButton(btn)
+-- Makes a plain click run sort while the setting is on; Shift-click stays Blizzard's.
+local function HookButton(btn, setting, sort)
     local blizzardClick = btn:GetScript("OnClick")
     btn:SetScript("OnClick", function(self, ...)
-        if IsShiftKeyDown() or not db.enabled then
+        if IsShiftKeyDown() or not db[setting] then
             if blizzardClick then return blizzardClick(self, ...) end
             return
         end
         if depositWait then return end -- a sort already follows the deposits
         PlaySound(SOUNDKIT.UI_BAG_SORTING_01)
-        if db.depositReagents and bankOpen and not BagSort.IsRunning() and not InCombatLockdown() and not GetCursorInfo()
-            and DepositReagents() > 0 then
-            SortAfterDeposit()
-        else
-            Sort()
-        end
+        sort()
     end)
     btn:HookScript("OnEnter", function()
-        if not db.enabled then return end -- a plain click already is Blizzard's sort
+        if not db[setting] then return end -- a plain click already is Blizzard's sort
         GameTooltip:AddLine("Espi Utils: Shift-click for Blizzard sort", 0.6, 0.6, 0.6)
         GameTooltip:Show()
     end)
+end
+
+local function CleanUpBags()
+    if not CanStart() then return end
+    if db.depositReagents and bankOpen and DepositReagents() > 0 then
+        SortAfterDeposit()
+    else
+        Sort()
+    end
 end
 
 -- Events --------------------------------------------------------------------
 
 frame:SetScript("OnEvent", function(_, event, arg1)
     if event == "PLAYER_LOGIN" then
-        EspiUtils.WhenFrame(function() return BagItemAutoSortButton end, nil, HookButton, {
+        EspiUtils.WhenFrame(function() return BagItemAutoSortButton end, nil, function(btn)
+            HookButton(btn, "enabled", CleanUpBags)
+        end, {
             missing = function() Print("Clean Up button not found, use /espiutils bags sort") end,
         })
+        -- not on every client; /espiutils bags probe says when it's missing
+        EspiUtils.WhenFrame(function() return BankPanel and BankPanel.AutoSortButton end, nil, function(btn)
+            HookButton(btn, "bank", SortBank)
+        end)
     elseif event == "BAG_UPDATE_DELAYED" then
         FinishDeposit()
+    elseif event == "BANKFRAME_CLOSED" then
+        BagSort.BankClosed()
     elseif event == "PLAYER_REGEN_DISABLED" then
         BagSort.Stop("combat started")
     elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" or event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
-        if Enum.PlayerInteractionType and arg1 == Enum.PlayerInteractionType.Banker then
-            bankOpen = event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW"
+        local types, shown = Enum.PlayerInteractionType, event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW"
+        if not (types and arg1) then return end
+        if arg1 == types.Banker then bankOpen = shown end
+        -- the other two: banks that hold only the character's or only the warband's tabs
+        if not shown and (arg1 == types.Banker or arg1 == types.CharacterBanker or arg1 == types.AccountBanker) then
+            BagSort.BankClosed()
         end
     end
 end)
@@ -441,8 +557,8 @@ function EspiUtils.InitBagRules(settings)
     EspiUtils.SubTable(db, "log")
     frame:RegisterEvent("PLAYER_LOGIN")
     frame:RegisterEvent("PLAYER_REGEN_DISABLED")
-    -- Only for depositing reagents; not on every client.
-    EspiUtils.RegisterEvents(frame, { "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" })
+    -- Only for the bank; not on every client.
+    EspiUtils.RegisterEvents(frame, { "BANKFRAME_CLOSED", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" })
 end
 
 -- Turns one of the on/off settings in defaults on or off.
@@ -479,6 +595,7 @@ end
 
 local HELP = {
     "/espiutils bags sort - sort your bags now",
+    "/espiutils bags bank - sort the open bank now",
     "/espiutils bags stop - cancel a sort in progress",
     "/espiutils bags preview - list what each section would hold, moves nothing",
     "/espiutils bags probe - list which game APIs this client is missing",
@@ -494,6 +611,12 @@ local HELP = {
 function EspiUtils.HandleBagsCommand(action)
     if action == "sort" then
         SortNow()
+    elseif action == "bank" then
+        if depositWait then
+            Say("already sorting") -- a bag sort follows the deposits
+        else
+            SortBank(Print)
+        end
     elseif action == "stop" then
         if BagSort.IsRunning() then
             BagSort.Stop("cancelled")

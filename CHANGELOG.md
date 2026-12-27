@@ -1,5 +1,10 @@
 ﻿# Changelog
 
+## 1.22.0
+
+- The bank's Clean Up button uses the Bag Rules sort too, for the character and warband bank: same groups and order, with tradeable gear by required level. Each retail bank tab sorts within itself. Shift-click runs Blizzard's sort, and a new Bag Rules checkbox turns this off. `/espiutils bags bank` sorts the open bank.
+- Clean Up combines partial stacks across your general, reagent and profession bags, and with the bank while it's open: partial stacks in your bags top up those in the bank. "Combine stacks with the open bank" turns the bank part off.
+
 ## 1.21.1
 
 - Alerts no longer raise an error in instances where the game hides whether you are AFK. The posture, water and stand up reminders treat you as not AFK there.

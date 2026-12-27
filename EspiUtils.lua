@@ -249,7 +249,7 @@ local COMMANDS = {
         run = HandleMinimap },
     { names = { "bags", "bag" }, options = "bags",
         run = function(action, value) EspiUtils.HandleBagsCommand(action, value) end,
-        usage = "bags [sort | stop | preview | on | off | log | debug | probe | help] - help lists the group toggles" },
+        usage = "bags [sort | bank | stop | preview | on | off | log | debug | probe | help] - help lists the group toggles" },
     { names = { "quests", "quest" }, options = "quests",
         usage = "quests " .. Usage("QuestSort") .. " - sort the quest tracker by level",
         run = function(action, value) EspiUtils.HandleQuestSortCommand(action, value) end },

@@ -158,11 +158,13 @@ local function AddBagOrder(panel, bags)
 end
 
 function EspiUtils.BuildBagsPage(panel)
-    AddNote(panel, "Drag groups to set their order. Top starts at the first slot and Bottom ends at the last. Shift-click Clean Up for Blizzard's sort.")
+    AddNote(panel, "Drag groups to set their order. Top starts at the first slot and Bottom ends at the last. Shift-click either Clean Up button for Blizzard's sort.")
     local bags = EspiUtils.Bags
     AddChecks(panel, bags.GetSettings, bags.Set, {
         { "enabled", "Clean Up button uses this sort", "Off: the button runs Blizzard's sort." },
-        { "depositReagents", "Deposit reagents when the bank is open", "Clean Up first sends crafting reagents to the bank, then sorts the rest." },
+        { "bank", "Bank Clean Up button uses this sort", "Sorts the open character or warband bank by the groups below. Each bank tab sorts within itself. Off: the button runs Blizzard's sort." },
+        { "mergeBank", "Combine stacks with the open bank", "Either Clean Up tops up partial stacks in the open bank from partial stacks in your bags." },
+        { "depositReagents", "Deposit reagents when the bank is open", "The bags' Clean Up first sends crafting reagents to the bank, then sorts the rest." },
         { "debug", "Debug output", "Per-pass detail in chat and the log." },
     })
     AddButtons(panel, {
