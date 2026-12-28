@@ -15,7 +15,7 @@ Entry points:
 
 Module word aliases: `bags`/`bag`, `quests`/`quest`, `mats`/`materials`, `mouseover`/`mo`, `boosh`/`bewsh`.
 
-Files (TOC order): Util, Core, Widgets, Reminder, Banner, Food, TimedReminders, ClassBuffs, BagPlan, BagRulesCore, BagSort, BagRules, QuestSort, MaterialsCore, MaterialsPanel, Materials, Bewsh, MouseoverMacros, OptionsKit, OptionsBags, OptionsMouseover, Options, MinimapButton, EspiUtils.
+Files (TOC order): Util, Core, Widgets, Reminder, Banner, Food, TimedReminders, ClassBuffs, BagPlan, BagRulesCore, BagSort, BagRules, QuestSort, MaterialsCore, MaterialsPanel, Materials, ItemPurposeCore, ItemPurpose, Bewsh, MouseoverMacros, OptionsKit, OptionsBags, OptionsMouseover, Options, MinimapButton, EspiUtils.
 
 ## Shared rules
 
@@ -114,6 +114,7 @@ Each module's init gets only its own table from the two below. The module list i
 | `timedReminders.<posture\|water\|standup>` | `{ enabled, minutes, lastShown }` (`lastShown` is the server time in seconds the interval counts from: when the alert last appeared or the interval restarted, or, after a snooze, the time that makes the next one due 5 minutes later) |
 | `questSort` | `{ enabled, order }` |
 | `materials` | `{ enabled, showPanel, countBank, useIntermediates, expandOthers, recipes, list }` |
+| `itemPurpose` | `{ enabled }` |
 | `keep`, and a `keep` entry in `migrated`, `legacyDefaults` and `legacyReplaced` | left over from the removed Keep Bags Open module; not read or written. Do not reuse the name `keep`. The old addon's own `KeepBagsOpenDB` is no longer listed in the TOC, so this addon's saved copy of it is gone after the next save |
 
 ### `EspiUtilsAccountDB` (account-wide)
@@ -149,7 +150,7 @@ Each module's init gets only its own table from the two below. The module list i
 
 | Module | Rule |
 |---|---|
-| General, Boosh, Minimap, Materials | `typed`: wrong type becomes default |
+| General, Boosh, Minimap, Materials, Item Purpose | `typed`: wrong type becomes default |
 | Food | `lead` must be a whole number 0 to 300 |
 | Rebuff | `lead` must be a whole number 0 to 600 |
 | Timed reminders | `minutes` must be a whole number 1 to 180 |
@@ -188,6 +189,7 @@ Per module, what happens when an API is missing:
 | Bag Rules | `ItemLocation`: `sort`/`preview` say "this client has no ItemLocation API" | `BagItemAutoSortButton` (missing prints "Clean Up button not found, use /espiutils bags sort"); combined-bag APIs (fall back to slot order); `C_Bank` and `BankPanel` (missing, or without a function the bank sort needs: no bank sort, and bag sorts leave the bank alone); `C_Bank.ShouldUsePlayerBagsInBank` (missing means each tab sorts alone); `C_Item.CanBeRefunded` (missing means no refund check); `/espiutils bags probe` lists every API it uses that the client lacks |
 | Quest sort | the full `C_QuestLog` set it calls (log, watches, tags, `GetQuestDifficultyLevel`) and `C_PlayerInfo.GetContentDifficultyQuestForPlayer`: no Sort button or automatic sorting; `on`, `sort` and `keepeasy` print "this game client isn't supported." | scaled level nil for a quest (its plain level is used); quest events under `pcall`; tracker frame `ObjectiveTrackerFrame` (missing prints a note and the command still works); `Constants.QuestWatchConsts` (missing means no cap); `C_SuperTrack` (missing means no waypoint to keep) |
 | Raw Materials | Dragonflight-era `C_TradeSkillUI` (`GetAllRecipeIDs`, `GetRecipeInfo`, `GetRecipeSchematic`, `GetBaseProfessionInfo`): no panel, no indexing, `mats list` prints "the craft list is empty; ..." or, with entries, "no reagents found for the craft list.", other `mats` commands need `ProfessionsFrame` | `Enum.CraftingReagentType` (basic slots typed differently are still read); `IsTradeSkillLinked`, `IsTradeSkillGuild`, `IsTradeSkillGuildMember`, `IsNPCCrafting` (missing means the window counts as your own); `IsDataSourceChanging` (missing means never changing) |
+| Item Purpose | `TooltipDataProcessor.AddTooltipPostCall` and `Enum.TooltipDataType.Item`: no tooltip line; turning it on, `status` and the settings page say it isn't supported | QuestieDB, a separate addon for WoW Forever only (missing, or refusing contract 6: no quest names); `C_QuestLog.IsOnQuest` (missing means no quest counts as in the log); `C_QuestLog.IsQuestFlaggedCompleted` (missing means no quest counts as done); `C_TradeSkillUI.GetProfessionInfoBySkillLineID` (missing means "Crafting material" instead of the profession); the crafting reagent return of `C_Item.GetItemInfo` (nil: the Trade Goods item class decides) |
 | Mouseover Macros | macro API | `C_SpellBook` (missing means an empty spellbook: no name correction, no picker list; typed names are used as typed) |
 | Settings window | none | `Settings` API else `InterfaceOptions_AddCategory` |
 
@@ -442,6 +444,40 @@ Commands: `/espiutils mats [count | add [count] | list | clear | on | off | stat
 
 Panel refreshes are debounced and skipped in combat (refreshed at combat end), except after a change to the craft list, which always redraws. A count being typed is saved before an entry is added or removed or the list is cleared. Panel attaches to `ProfessionsFrame` out of combat, waiting for the addon to load if needed. It picks up the recipe already selected.
 
+## Item Purpose (`ItemPurpose.lua`, `ItemPurposeCore.lua`)
+
+Purpose: one line on item tooltips saying what the item is for. `ItemPurposeCore.lua` has the quest lookup and the label rules (no frames); `ItemPurpose.lua` has the tooltip hook, setting and command.
+
+Settings (`EspiUtilsDB.itemPurpose`):
+
+| Name | Default | Effect |
+|---|---|---|
+| `enabled` | false | module on; off adds no line and builds nothing |
+
+Commands: `/espiutils purpose [on | off | status]`. No option is `status`: on or off, and whether QuestieDB was found and its quests are read. Turning it on without QuestieDB prints that quest names need that addon and that Questie isn't required; the settings page always shows whether it was found.
+
+Quest lookup:
+
+- Reads QuestieDB through `GetLibQuestieDB(6, "EspiUtils")`, asked once per session. It is an optional dependency in the TOC; Questie is not needed.
+- After login, goes through every quest once per session in 3 ms batches, one per frame, waiting while in combat and stopping while the module is off. Keeps only item ID to quest IDs, from item objectives and `requiredSourceItems`; nothing is saved. A quest that can't be read is skipped. Until it finishes, only the labels that need no quest data show.
+- Each quest is dropped from QuestieDB's own cache after it is read, so the pass doesn't leave every quest in memory.
+
+Labels: up to two, joined with "; ", quest first. Quest label, first match:
+
+1. In the log: `Quest: <name> (in your log)`.
+2. Usable, and not completed or repeatable: `Quest: <name> (<level>)`, `(<level>, repeatable)`. A level of 0 or below is left out.
+3. Only the other faction's races can take it: `(Alliance only)` or `(Horde only)`.
+4. Only other races can take it: `(other races only)`.
+5. Completed and not repeatable: `(done)`.
+6. No known quest, but the item class is Quest: `Quest item`.
+
+- Several quests: the best match, lowest quest ID among equals, then `+N more`. Quests with the same name count once.
+- A quest without a race limit in the data gets no faction note, even if only one faction can reach it.
+- Crafting label: `Used in your <profession>` when a recipe in the Raw Materials index uses the item in any quality rank (also while that module is off; two professions: the lowest profession ID), else `Crafting material` for a crafting reagent.
+- Nothing known: no line.
+
+Lines are remembered per item once its data has loaded, and forgotten on quest log changes, turn-ins, recipe index changes and when the lookup finishes. Secret item IDs and forbidden tooltips are skipped. An item whose labels raise an error reports it once and gets no line until `/reload`.
+
 ## Mouseover Macros (`MouseoverMacros.lua`)
 
 Purpose: keep a character macro `MO <spell>` for each spell in a per-class list.
@@ -490,6 +526,7 @@ What the addon deliberately does not do, as far as the code, README and CHANGELO
 - Bag Rules does not sort in combat, does not touch bags marked "Ignore this bag" or bank tabs left out of Clean Up, and never overrides Shift-click Clean Up. It does not delete or sell anything.
 - Quest sort does not add or remove tracked quests when automatic (only `sort` and `keepeasy` change what is tracked), and does not change tracker order in combat.
 - Raw Materials does not craft anything, and does not know recipes of a profession you have not opened on this character.
+- Item Purpose never says an item has no use or is safe to sell, and bundles no quest data. It does not check a quest's class, profession or reputation limits.
 - Mouseover Macros does not touch macros it did not write, and does not manage account macros.
 - Boosh posts on its own only to guild and group, only the text `boosh (<level>)`, and only when those options are on. Both chat options are off by default.
 - No libraries are used (the minimap button is hand-built).

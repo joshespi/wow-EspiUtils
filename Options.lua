@@ -216,6 +216,14 @@ local function BuildMaterials(panel)
     AddDefaults(panel, mats.ResetDefaults)
 end
 
+local function BuildPurpose(panel)
+    AddNote(panel, "Adds one line to item tooltips saying what the item is for: the quest that wants it, your profession that uses it, or that it is a crafting material. No line means nothing is known, not that the item is useless.")
+    local purpose = EspiUtils.ItemPurpose
+    AddSettingCheck(panel, "Show what items are for", "Off by default.", purpose, "enabled", purpose.SetEnabled)
+    AddNote(panel, purpose.SourceText())
+    AddDefaults(panel, purpose.ResetDefaults)
+end
+
 local function BuildBewsh(panel)
     local bewsh = EspiUtils.Bewsh
     AddNote(panel, "Shows \"You booshed!\" when you level up. Hover over it for the story.")
@@ -285,6 +293,7 @@ function EspiUtils.InitializeOptions()
     NewModulePage("bags", "Bag Rules", EspiUtils.BuildBagsPage)
     NewModulePage("quests", "Quest Tracker", BuildQuests)
     NewModulePage("materials", "Raw Materials", BuildMaterials)
+    NewModulePage("purpose", "Item Purpose", BuildPurpose)
     NewModulePage("mouseover", "Mouseover Macros", EspiUtils.BuildMouseoverPage)
     NewModulePage("bewsh", "Boosh (Level Up)", BuildBewsh)
     Register(NewPage("main", "Espi Utils", BuildMain))

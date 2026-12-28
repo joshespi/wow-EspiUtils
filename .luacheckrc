@@ -9,12 +9,12 @@ read_globals = {
     "bit",
     -- functions
     "ClearCursor", "CopyTable", "CreateFrame", "CreateMacro", "DeleteMacro", "EditMacro",
-    "GetAddOnInfo", "GetBuildInfo", "GetContainerNumSlots", "GetCursorInfo", "GetCursorPosition", "GetItemFamily", "GetMacroBody",
+    "GetAddOnInfo", "GetBuildInfo", "GetLibQuestieDB", "GetContainerNumSlots", "GetCursorInfo", "GetCursorPosition", "GetItemFamily", "GetMacroBody",
     "GetMacroIndexByName", "GetMacroInfo", "GetNumMacros", "GetServerTime", "GetTime",
     "HideUIPanel", "InCombatLockdown", "InterfaceOptionsFrame_OpenToCategory",
     "InterfaceOptions_AddCategory", "IsAddOnLoaded", "IsPlayerInWorld",
     "IsResting", "IsShiftKeyDown", "IsSwimming", "OpenAllBags", "PlaySound", "UnitClass",
-    "UnitClassBase", "UnitIsDeadOrGhost", "UnitName", "IsPlayerSpell", "IsSpellKnown",
+    "UnitClassBase", "UnitFactionGroup", "UnitRace", "UnitIsDeadOrGhost", "UnitName", "IsPlayerSpell", "IsSpellKnown",
     "IsInRaid", "IsInGroup", "IsInGuild", "SendChatMessage", "GetNumGroupMembers", "UnitExists", "UnitIsConnected",
     "UnitIsVisible", "UnitInRange", "UnitIsUnit", "UnitPowerMax", "UnitPowerType", "date", "debugprofilestop", "geterrorhandler",
     "UnitLevel", "UnitIsAFK", "UnitOnTaxi","IsMounted", "IsInInstance", "GetAddOnMetadata",
@@ -22,7 +22,7 @@ read_globals = {
     "ContainerFrame_GetContainerNumSlots",
     -- frames, mixins and constants
     "BagItemAutoSortButton", "BankPanel", "ContainerFrameCombinedBags",
-    "ContainerFrameSettingsManager", "GameTooltip", "ItemLocation", "Minimap", "SettingsPanel",
+    "ContainerFrameSettingsManager", "GameTooltip", "ItemLocation", "Minimap", "SettingsPanel", "TooltipDataProcessor",
     "ProfessionsFrame", "UIParent", "UISpecialFrames", "ITEM_CONJURED",
     "LE_PARTY_CATEGORY_HOME", "LE_PARTY_CATEGORY_INSTANCE",
     "RETRIEVING_ITEM_INFO", "NUM_BAG_FRAMES", "NUM_TOTAL_BAG_FRAMES", "SOUNDKIT",

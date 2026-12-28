@@ -494,6 +494,58 @@ describe("Materials adapter", function()
         end)
     end)
 
+    describe("ProfessionUsing", function()
+        local NAMES = { [7] = "Tailoring", [9] = "Alchemy" }
+        local api = { GetProfessionInfoBySkillLineID = function(id) return { professionName = NAMES[id] } end }
+        local function Saved(profession, ...) return { recipeID = 5, profession = profession, reagents = { ... } } end
+
+        it("names the profession, for other quality ranks too, and nil for an unused item", function()
+            local addon = Setup({ api = api, settings = { recipes = {
+                [BOLT] = Saved(7, { id = THREAD, qty = 1, otherRanks = { DUST } }) } } })
+            assert.equals("Tailoring", addon.Materials.ProfessionUsing(THREAD))
+            assert.equals("Tailoring", addon.Materials.ProfessionUsing(DUST))
+            assert.is_nil(addon.Materials.ProfessionUsing(BOLT))
+        end)
+
+        it("always picks the same one of two professions", function()
+            local addon = Setup({ api = api, settings = { recipes = {
+                [BOLT] = Saved(9, { id = THREAD, qty = 1 }), [TOOL] = Saved(7, { id = THREAD, qty = 1 }) } } })
+            assert.equals("Tailoring", addon.Materials.ProfessionUsing(THREAD))
+        end)
+
+        it("answers from the saved recipes while the module is off", function()
+            local addon = Setup({ api = api, settings = { enabled = false, recipes = {
+                [BOLT] = Saved(7, { id = THREAD, qty = 1 }) } } })
+            assert.equals("Tailoring", addon.Materials.ProfessionUsing(THREAD))
+        end)
+
+        it("returns nil without the professions API or before init", function()
+            local addon = Setup({ noAPI = true, settings = { recipes = { [BOLT] = Saved(7, { id = THREAD, qty = 1 }) } } })
+            assert.is_nil(addon.Materials.ProfessionUsing(THREAD))
+            local fresh = helpers.FakeAddon()
+            helpers.LoadMaterials(fresh)
+            assert.is_nil(fresh.Materials.ProfessionUsing(THREAD))
+        end)
+
+        it("knows a recipe learned later and tells its listeners", function()
+            local restoreHandler = helpers.SaveGlobals({ "geterrorhandler" })
+            _G.geterrorhandler = function() return error end
+            local known = {}
+            local addon, _, seen = Setup({ api = api, recipes = known, profession = 7 })
+            local told = 0
+            addon.Materials.OnRecipesChanged(function() told = told + 1 end)
+            assert.is_nil(addon.Materials.ProfessionUsing(THREAD))
+            known[5] = Recipe(BOLT, { Slot(THREAD, 3, BASIC) })
+            for _ = 1, 2 do
+                seen.events.Fire("TRADE_SKILL_LIST_UPDATE")
+                seen.timer.Flush()
+            end
+            restoreHandler()
+            assert.equals("Tailoring", addon.Materials.ProfessionUsing(THREAD))
+            assert.equals(1, told)
+        end)
+    end)
+
     describe("unsupported client", function()
         local function Panels(seen)
             return #seen.ui.Find({ kind = "Frame", parent = seen.frame, template = "BackdropTemplate" })

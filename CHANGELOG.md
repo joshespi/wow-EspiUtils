@@ -1,5 +1,10 @@
 ﻿# Changelog
 
+## 1.23.0
+
+- New: Item Purpose. One line on item tooltips says what the item is for: the quest that wants it, your profession that uses it, or that it is a crafting material. Off by default; turn it on from the Item Purpose settings page or with `/espiutils purpose on`.
+- Quest names need the separate QuestieDB addon, on WoW Forever only. Questie itself isn't required. Without QuestieDB, the line shows only what the game itself knows.
+
 ## 1.22.0
 
 - The bank's Clean Up button uses the Bag Rules sort too, for the character and warband bank: same groups and order, with tradeable gear by required level. Each retail bank tab sorts within itself. Shift-click runs Blizzard's sort, and a new Bag Rules checkbox turns this off. `/espiutils bags bank` sorts the open bank.

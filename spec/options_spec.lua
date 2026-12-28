@@ -188,11 +188,13 @@ describe("settings pages", function()
             })
             addon.QuestSort = Recorder("QuestSort", { enabled = false, order = "desc" })
             addon.Materials = Recorder("Materials", { enabled = true, showPanel = true })
+            addon.ItemPurpose = Recorder("ItemPurpose", { enabled = false },
+                { SourceText = function() return "QuestieDB note" end })
             addon.Bewsh = Recorder("Bewsh", { enabled = false }, { Story = "Story." })
             addon.General = Recorder("General", { sound = true })
             addon.MinimapButton = Recorder("MinimapButton", { hide = false })
             addon.Banner = Recorder("Banner")
-            for _, key in ipairs({ "rebuff", "timed", "quests", "materials", "bewsh", "minimap" }) do
+            for _, key in ipairs({ "rebuff", "timed", "quests", "materials", "purpose", "bewsh", "minimap" }) do
                 addon.ready[key] = true
             end
             addon.InitializeOptions()
@@ -220,6 +222,7 @@ describe("settings pages", function()
                 ["Timed Reminders"] = { true },
                 ["Quest Tracker"] = { false, true },
                 ["Raw Materials"] = { true, true, false, false, false },
+                ["Item Purpose"] = { false },
                 ["Boosh (Level Up)"] = { false, false, false },
                 ["Espi Utils"] = { true, false, false, false, true },
             }) do
@@ -233,10 +236,17 @@ describe("settings pages", function()
             assert.same({ "Timed.SetEnabled", "water", false }, Click(Show("Timed Reminders", "CheckButton")[1], false))
             assert.same({ "QuestSort.SetOrder", "asc" }, Click(Show("Quest Tracker", "CheckButton")[2], false))
             assert.same({ "Materials.Set", "countBank", true }, Click(Show("Raw Materials", "CheckButton")[3], true))
+            assert.same({ "ItemPurpose.SetEnabled", true }, Click(Show("Item Purpose", "CheckButton")[1], true))
             assert.same({ "Bewsh.Set", "guild", true }, Click(Show("Boosh (Level Up)", "CheckButton")[2], true))
             local main = Show("Espi Utils", "CheckButton")
             assert.same({ "General.Set", "hideMounted", true }, Click(main[2], true))
             assert.same({ "MinimapButton.SetShown", false }, Click(main[5], false))
+        end)
+
+        it("shows on the Item Purpose page whether QuestieDB was found", function()
+            local texts = {}
+            for _, text in ipairs(Show("Item Purpose", "FontString")) do texts[text.text or ""] = true end
+            assert.is_true(texts["QuestieDB note"])
         end)
 
         it("says so when the class has no tracked buffs", function()

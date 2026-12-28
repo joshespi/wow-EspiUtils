@@ -70,6 +70,14 @@ Adds a panel beside the professions window that breaks the selected recipe down 
 
 To plan several crafts at once, click **Add selected** to put the selected recipe on the craft list at the Create box count (clicking it again adds that many more). Each entry has -, + and a count box (shift-click -/+ for 5) and x to remove it; **Clear** empties the list. While the list has entries, the panel shows one combined breakdown for everything on it, for example five Copper Modulators plus a Bronze Strut, with intermediates you own counted once. `/espiutils mats add [count]`, `list` and `clear` do the same from chat. The list is saved per character.
 
+### Item Purpose
+
+Adds one line to item tooltips saying what the item is for, so you can decide whether to keep it (off by default). For example `Quest: Troll Necklace Bounty (45)`, `Used in your Tailoring` or `Crafting material`. Quests in your log, for the other faction, for other races or already done say so, and `+2 more` means other quests want the item too. "Used in your ..." covers professions you've opened on this character.
+
+Quest names need the separate **QuestieDB** addon, which covers WoW Forever only. Questie itself isn't required. Without QuestieDB, and on retail, the line shows only what the game itself knows: `Quest item` and the crafting labels. Quest data can be incomplete, so no line means nothing is known, not that the item is useless.
+
+`/espiutils purpose [on | off | status]`
+
 ### Mouseover Macros
 
 Keeps a character macro named `MO <spell>` for each spell in a per-class list:

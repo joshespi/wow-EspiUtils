@@ -24,6 +24,9 @@ local craftList             -- db.list: the craft list, { { recipeID, count, nam
 local selectedRecipe        -- recipeID last shown in the crafting page
 local indexed = {}          -- recipeID -> true once fully read this session
 
+local usedBy                -- itemID -> lowest professionID with a known recipe using it; nil: not built yet
+local recipeListeners = {}  -- run after the recipe index changes
+
 local view                  -- what MaterialsPanel's Attach returned; nil until the panel exists
 
 -- Called after every change to what the panel shows. The panel debounces its refreshes.
@@ -137,10 +140,41 @@ local function IndexRecipes()
             end
         end
     end
-    if changed then OnChanged() end
+    if changed then
+        usedBy = nil
+        for _, fn in ipairs(recipeListeners) do EspiUtils.SafeCall(fn) end
+        OnChanged()
+    end
 end
 
 local ScheduleIndex = EspiUtils.Debounce(IndexRecipes, 0.5)
+
+local function BuildUsedBy()
+    local index = {}
+    local function Note(itemID, profession)
+        -- The lowest ID wins, so an item two professions use always gets the same answer.
+        if not index[itemID] or profession < index[itemID] then index[itemID] = profession end
+    end
+    for _, recipe in pairs(recipes) do
+        if recipe.profession then
+            for _, reagent in ipairs(recipe.reagents or {}) do
+                Note(reagent.id, recipe.profession)
+                for _, other in ipairs(reagent.otherRanks or {}) do Note(other, recipe.profession) end
+            end
+        end
+    end
+    return index
+end
+
+-- The localized name of a profession with a known recipe that uses the item (any quality rank),
+-- or nil. Answers from the saved recipes, so also while this module is off.
+local function ProfessionUsing(itemID)
+    if not (recipes and TS and TS.GetProfessionInfoBySkillLineID) then return nil end
+    usedBy = usedBy or BuildUsedBy()
+    local info = usedBy[itemID] and TS.GetProfessionInfoBySkillLineID(usedBy[itemID])
+    local name = info and info.professionName
+    return name ~= "" and name or nil
+end
 
 -- Expansion ---------------------------------------------------------------------------
 
@@ -330,6 +364,9 @@ EspiUtils.Materials = {
     GetSettings = function() return db end,
     SetEnabled = SetEnabled,
     BuildSource = BuildSource,
+    ProfessionUsing = ProfessionUsing,
+    -- Runs fn() after each change to the known recipes.
+    OnRecipesChanged = function(fn) recipeListeners[#recipeListeners + 1] = fn end,
     Set = function(key, on)
         if key == "showPanel" then return SetPanelShown(on) end
         db[key] = on and true or false

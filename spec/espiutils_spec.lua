@@ -8,7 +8,7 @@ local GLOBALS = { "CreateFrame", "C_AddOns", "IsAddOnLoaded", "GetAddOnMetadata"
     "SLASH_ESPIUTILS_MO1", "SLASH_ESPIUTILS_MO2" }
 
 local INIT_ORDER = { "general", "banner", "food", "timed", "rebuff", "bags", "quests", "materials",
-    "mouseover", "boosh", "minimap", "options" }
+    "purpose", "mouseover", "boosh", "minimap", "options" }
 
 -- The modules that replaced a standalone addon.
 local LEGACY = {
@@ -72,6 +72,7 @@ describe("EspiUtils.lua", function()
             InitBagRules = Init("bags"),
             InitializeQuestSort = Init("quests"),
             InitializeMaterials = Init("materials"),
+            InitializeItemPurpose = Init("purpose"),
             InitMouseover = Init("mouseover"),
             InitializeBewsh = Init("boosh"),
             InitMinimapButton = Init("minimap"),
@@ -83,6 +84,7 @@ describe("EspiUtils.lua", function()
             HandleMouseoverCommand = Record("mouseover"),
             HandleQuestSortCommand = Record("quests"),
             HandleMaterialsCommand = Record("materials"),
+            HandleItemPurposeCommand = Record("purpose"),
             HandleBewshCommand = Record("boosh"),
             OpenOptions = Record("open"),
             RefreshOptions = Record("refresh"),
@@ -172,6 +174,7 @@ describe("EspiUtils.lua", function()
             assert.are.equal(account.bags, Args("bags")[1])
             assert.are.equal(settings.questSort, Args("quests")[1])
             assert.are.equal(settings.materials, Args("materials")[1])
+            assert.are.equal(settings.itemPurpose, Args("purpose")[1])
             assert.are.equal(account.mouseover, Args("mouseover")[1])
             assert.are.equal(account.bewsh, Args("boosh")[1])
             assert.are.equal(account.minimap, Args("minimap")[1])
@@ -193,6 +196,7 @@ describe("EspiUtils.lua", function()
                 { "bags", "EspiUtilsAccountDB", "bags" },
                 { "quests", "EspiUtilsDB", "questSort" },
                 { "materials", "EspiUtilsDB", "materials" },
+                { "purpose", "EspiUtilsDB", "itemPurpose" },
                 { "mouseover", "EspiUtilsAccountDB", "mouseover" },
                 { "boosh", "EspiUtilsAccountDB", "bewsh" },
                 { "minimap", "EspiUtilsAccountDB", "minimap" },
@@ -697,6 +701,7 @@ describe("EspiUtils.lua", function()
             rebuff = { "rebuff", "Rebuff reminders are off: they" .. AGAIN },
             quests = { "quests on", "Quest sort is off: it" .. AGAIN },
             materials = { "mats", "Materials are off: they" .. AGAIN },
+            purpose = { "purpose on", "Item Purpose is off: it" .. AGAIN },
             boosh = { "boosh", "Boosh is off: it" .. AGAIN },
             minimap = { "minimap show", "The minimap button is off: it" .. AGAIN },
             options = { "options", "The settings window is off: it" .. AGAIN },
@@ -757,7 +762,7 @@ describe("EspiUtils.lua", function()
         local TITLES = {
             food = "The food reminder", timed = "Timed reminders", rebuff = "Rebuff reminders", bags = "Bag Rules",
             quests = "Quest sort", materials = "Materials", mouseover = "Mouseover Macros",
-            boosh = "Boosh", minimap = "The minimap button", options = "The settings window",
+            purpose = "Item Purpose", boosh = "Boosh", minimap = "The minimap button", options = "The settings window",
         }
 
         for _, name in ipairs(INIT_ORDER) do
@@ -796,6 +801,7 @@ describe("EspiUtils.lua", function()
             Check("quest sort", { "quests", "sort", "" }, refresh)
             Check("mats add 5", { "materials", "add", "5" }, refresh)
             Check("materials", { "materials", "", "" }, refresh)
+            Check("purpose ON", { "purpose", "on" }, refresh)
             Check("boosh Guild On", { "boosh", "guild", "On" }, refresh)
             Check("bewsh", { "boosh", "", "" }, refresh)
         end)
