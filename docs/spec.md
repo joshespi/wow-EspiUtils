@@ -10,12 +10,13 @@ Entry points:
 - Every module's command handler takes `(action, value)`: the lowercased second word and the text after it, case kept. A module that repeats its bracketed usage text in its own messages exports it as `Usage` on its module table, and the help line reads it from there.
 - `/espiutils <word> options` (or `config`) opens that module's settings page. `/espiutils options|config|settings` opens the main page.
 - Standalone aliases: `/bagrules` `/brules` (bags), `/momacro` `/mouseovermacros` (mouseover).
-- Settings window (`Options.lua`; page and control builders in `OptionsKit.lua`, the Bag Rules page in `OptionsBags.lua`, the Mouseover Macros page in `OptionsMouseover.lua`): a main page plus one subpage per module, built the first time a page is opened. Uses the `Settings` canvas API, else `InterfaceOptions_AddCategory`. A command refreshes the pages already built, so an open page shows what it changed.
+- Settings window (`Options.lua`; page and control builders in `OptionsKit.lua`, the Bag Rules page in `OptionsBags.lua`, the Mouseover Macros page in `OptionsMouseover.lua`): a main page plus one subpage per module (custom reminders share the Timed Reminders page), built the first time a page is opened. Uses the `Settings` canvas API, else `InterfaceOptions_AddCategory`. A command refreshes the pages already built, so an open page shows what it changed; a page shown again refreshes too.
+- Main page: one row per feature (Food, Rebuff, posture, water, stand up, custom reminders, Bag Rules, Quest Tracker, Raw Materials, Mouseover Macros, Boosh) with a checkbox, name, short description and "Open". The checkbox uses the module's own setter. Custom reminders and Mouseover Macros have no single switch, so no checkbox, and neither has Rebuff for a class without tracked buffs. A module that is off has a greyed, unclickable row with `ModuleOffText` as its tooltip; "Open" still works and its page says why. Below the rows: the reminder options, minimap button and links.
 - Minimap button and (retail) addon compartment entry, both open the settings.
 
 Module word aliases: `bags`/`bag`, `quests`/`quest`, `mats`/`materials`, `mouseover`/`mo`, `boosh`/`bewsh`.
 
-Files (TOC order): Util, Core, Widgets, Reminder, Banner, Food, TimedReminders, ClassBuffs, BagPlan, BagRulesCore, BagSort, BagRules, QuestSort, MaterialsCore, MaterialsPanel, Materials, Bewsh, MouseoverMacros, OptionsKit, OptionsBags, OptionsMouseover, Options, MinimapButton, EspiUtils.
+Files (TOC order): Util, Core, Widgets, Reminder, Banner, Food, TimedReminders, ClassBuffs, BagPlan, BagRulesCore, BagSort, BagRules, QuestSort, MaterialsCore, MaterialsPanel, MaterialsTooltip, Materials, Bewsh, MouseoverMacros, OptionsKit, OptionsBags, OptionsMouseover, Options, MinimapButton, EspiUtils.
 
 ## Shared rules
 
@@ -25,22 +26,22 @@ Each module's init, the general settings, the banner's setup and each saved-data
 
 ### Banner (`Banner.lua`)
 
-All alerts (Boosh, posture, water, stand up, Well Fed, rebuff) appear in one banner frame and share one queue.
+All alerts (Boosh, posture, water, stand up, custom, Well Fed, rebuff) appear in one banner frame and share one queue.
 
 - Queue is keyed. Pushing a key already queued or showing replaces it and restarts it.
 - One alert on screen at a time. Redraws are debounced to the next frame; combat start hides the banner immediately.
 - Two kinds of alert:
-  - Timed: has a `duration`. Leaves on its own, or on click. Boosh (6 s) and posture/water/stand up (8 s).
+  - Timed: has a `duration`. Leaves on its own, or on click. Boosh (6 s) and posture/water/stand up/custom (8 s).
   - Persistent: no `duration`. Well Fed and rebuff. Stays until its producer dismisses it.
 - Priority: timed alerts first (the one showing, then oldest first), then the persistent alert already showing, then the oldest persistent one. A persistent alert gives way to any timed alert that may show, and returns afterwards.
 - Alerts only show when allowed (see Visibility). An alert that is not allowed waits in the queue.
-- Wait limit: a timed alert that has never started and is not `hold` is dropped after 60 s of waiting (`MAX_WAIT`). Boosh is not `hold`, so it can be dropped. Posture, water and stand up are `hold`, so they wait as long as it takes.
+- Wait limit: a timed alert that has never started and is not `hold` is dropped after 60 s of waiting (`MAX_WAIT`). Boosh is not `hold`, so it can be dropped. Posture, water, stand up and custom reminders are `hold`, so they wait as long as it takes.
 - A timed alert interrupted mid-display (combat, move mode) pauses its timer and resumes with the time it had left. It does not re-fire `onShow`.
-- Clicks (not in move mode): left-click dismisses a timed alert; right-click also runs its `onRightClick` (snooze for the timed reminders). Persistent alerts ignore the mouse.
+- Clicks (not in move mode): left-click dismisses a timed alert; right-click also runs its `onRightClick` (snooze for the timed reminders). A persistent alert with an `action` (Well Fed, rebuff) runs it on left-click while `clickFix` is on; other clicks on it do nothing. Without an action, with `clickFix` off, or if the client can't make the button, persistent alerts ignore the mouse. Clicking food pauses food clicks for 12 s (`EAT_PAUSE` in `Food.lua`); the alert still catches the mouse meanwhile. Previews have no action.
 - Boosh has a tooltip with the story.
-- Frame strata MEDIUM (under the world map), clamped to the screen, 0.25 s fade-in. Size 300x54. Detail text stays on one line inside the frame; overlong text is cut off.
+- Frame strata MEDIUM (under the world map), clamped to the screen, 0.25 s fade-in. Size 300x54, widening to fit the title and text of a new alert, up to 480. Both stay on one line inside the frame; text too long even for that is cut off.
 
-Note on terms: "timed" has two meanings in code. `alert.duration` makes an alert leave on its own (Boosh and the three reminders). `alert.timed = true` additionally applies the AFK and instance rules (only posture, water, stand up).
+Note on terms: "timed" has two meanings in code. `alert.duration` makes an alert leave on its own (Boosh and the timed reminders). `alert.timed = true` additionally applies the AFK and instance rules (only posture, water, stand up and custom).
 
 ### Visibility
 
@@ -52,10 +53,10 @@ Note on terms: "timed" has two meanings in code. `alert.duration` makes an alert
 - Not mounted, when "Hide while mounted" is on.
 - Not in a battleground or arena, when "Hide in battlegrounds and arenas" is on.
 
-Alerts with `timed = true` (the posture, water and stand up reminders) additionally need:
+Alerts with `timed = true` (the posture, water, stand up and custom reminders) additionally need:
 
 - Not AFK. In instances the client can hide AFK status as a secret value; that counts as not AFK.
-- Not in an instance, when "Hide posture, water and stand up reminders in instances" is on. Well Fed, rebuff and Boosh are not affected by this option.
+- Not in an instance, when "Hide posture, water, stand up and custom reminders in instances" is on. Well Fed, rebuff and Boosh are not affected by this option.
 
 Previews (`/espiutils ... test`, Preview buttons, `Banner.Test`) ignore the hide options but still wait for alive, out of combat and no cinematic (`false` returned, nothing queued, "Preview available while alive and out of combat." printed). AFK and instance rules are ignored by previews too.
 
@@ -65,12 +66,29 @@ Well Fed and rebuff add their own rules on top (see their sections), including "
 
 | Name | Default | Type | Effect |
 |---|---|---|---|
-| `sound` | false | boolean | Plays `SOUNDKIT.RAID_WARNING` (ID 8959 fallback) whenever a different alert comes on screen, including a persistent alert returning after a timed one. Countdown text ticks never replay it. |
+| `sound` | false | boolean | Plays the `soundChoice` sound whenever a different alert comes on screen, including a persistent alert returning after a timed one. Countdown text ticks never replay it. |
 | `hideMounted` | false | boolean | Hides all alerts while mounted. Mount events are ignored unless this is on. |
 | `hidePvP` | false | boolean | Hides all alerts in battlegrounds and arenas. |
-| `timedHideInstances` | false | boolean | Hides posture, water and stand up in instances. |
+| `timedHideInstances` | false | boolean | Hides posture, water, stand up and custom reminders in instances. |
+| `clickFix` | true | boolean | Left-clicking a Well Fed or rebuff alert eats the food or casts the buff. |
+| `soundChoice` | `"raidwarning"` | string | Which sound plays (below). |
+| `snooze` | 5 | whole number 1 to 60 | Minutes a right-click delays a timed reminder, custom ones included. |
 
-Non-boolean saved values fall back to the default. Settings page "Reset all" also resets the banner position and size. Settings page has "Test sound" and "Test banner" (three sample alerts, 3 s each, shown in order).
+Saved values of the wrong type, an unknown `soundChoice` and a `snooze` out of range fall back to the default.
+
+| `soundChoice` | `SOUNDKIT` name | ID used when the name is missing |
+|---|---|---|
+| `raidwarning` | `RAID_WARNING` | 8959 |
+| `readycheck` | `READY_CHECK` | 8960 |
+| `alarmclock` | `ALARM_CLOCK_WARNING_3` | none |
+| `map_ping` | `MAP_PING` | 3175 |
+| `bnettoast` | `UI_BNET_TOAST` | none |
+
+A sound with neither is left off the list on that client. A saved choice the client lacks plays raid warning and stays saved, since the account's settings are shared between clients.
+
+Commands: `/espiutils sound [on | off | next | status]` (`next` picks the following sound and plays it, even with the sound off) and `/espiutils snooze [minutes]`. `/espiutils click [on | off | status]` sets `clickFix`; with no word it says what it is.
+
+Settings page "Reset all" resets all of these, `snooze` included, and the banner position and size. The Timed Reminders page's reset also restores `snooze`. Settings page has a "Sound: <name>" button that steps through the sounds and plays each, "Test sound" and "Test banner" (three sample alerts, 3 s each, shown in order).
 
 ### Move mode
 
@@ -111,9 +129,9 @@ Each module's init gets only its own table from the two below. The module list i
 | `schema` | number of character migrations that have run |
 | `food` | `{ enabled, hideResting, lead }` |
 | `rebuff` | `{ enabled, hideResting, lead }` |
-| `timedReminders.<posture\|water\|standup>` | `{ enabled, minutes, lastShown }` (`lastShown` is the server time in seconds the interval counts from: when the alert last appeared or the interval restarted, or, after a snooze, the time that makes the next one due 5 minutes later) |
+| `timedReminders.<posture\|water\|standup>` | `{ enabled, minutes, lastShown }` (`lastShown` is the server time in seconds the interval counts from: when the alert last appeared or the interval restarted, or, after a snooze, the time that makes the next one due when the snooze ends, which is in the future if the snooze is longer than the interval) |
 | `questSort` | `{ enabled, order }` |
-| `materials` | `{ enabled, showPanel, countBank, useIntermediates, expandOthers, recipes, list }` |
+| `materials` | `{ enabled, showPanel, countBank, useIntermediates, expandOthers, tooltip, recipes, list }` |
 | `keep`, and a `keep` entry in `migrated`, `legacyDefaults` and `legacyReplaced` | left over from the removed Keep Bags Open module; not read or written. Do not reuse the name `keep`. The old addon's own `KeepBagsOpenDB` is no longer listed in the TOC, so this addon's saved copy of it is gone after the next save |
 
 ### `EspiUtilsAccountDB` (account-wide)
@@ -121,8 +139,9 @@ Each module's init gets only its own table from the two below. The module list i
 | Key | Contents |
 |---|---|
 | `schema` | number of account migrations that have run |
-| `general` | the four general settings above |
+| `general` | the general settings above |
 | `banner` | `{ x, y, scale }` (all optional) |
+| `customReminders` | list of up to 5 `{ id, title, text, minutes, enabled, lastShown }`, in `id` order (see Custom reminders). `lastShown` as in `timedReminders` |
 | `minimap` | `{ hide, angle }` |
 | `bewsh` | `{ enabled, guild, party }` (key keeps the code name; players see "Boosh") |
 | `bags` | Bag Rules settings, `order`, `log` (see Bag Rules) |
@@ -150,9 +169,11 @@ Each module's init gets only its own table from the two below. The module list i
 | Module | Rule |
 |---|---|
 | General, Boosh, Minimap, Materials | `typed`: wrong type becomes default |
+| General | `soundChoice` must be a known sound; `snooze` a whole number 1 to 60 |
 | Food | `lead` must be a whole number 0 to 300 |
 | Rebuff | `lead` must be a whole number 0 to 600 |
-| Timed reminders | `minutes` must be a whole number 1 to 180 |
+| Timed reminders | `minutes` must be a whole number 1 to 180. A `lastShown` that isn't a number, or puts the next alert further off than both the interval and 60 minutes, starts the interval over |
+| Custom reminders | the list is rebuilt: entries that aren't tables or have neither title nor text are dropped; `title` and `text` are cleaned and cut (a non-string becomes empty); `minutes` as above, else 30; `enabled` is true unless `false`; `lastShown` as above; an `id` that isn't 1 to 5, or is taken, becomes a free one; entries beyond 5 are dropped |
 | Quest sort | `order` must be `"asc"` or `"desc"` |
 | Banner | `x`/`y` must both be numbers; `scale` must be 0.5 to 2; else removed |
 | Bag Rules | missing keys filled only (no type check). `order` is validated separately; an invalid order is rebuilt (see Bag Rules) |
@@ -179,15 +200,15 @@ Per module, what happens when an API is missing:
 
 | Module | Required, else feature is inert | Optional, behavior when missing |
 |---|---|---|
-| Banner | none | `IsMounted`, `UnitIsAFK`: those checks are skipped. Visibility events registered under `pcall`, so absent events are skipped |
-| Food | `C_Spell.GetSpellName`, `C_UnitAuras.GetAuraDataBySpellName`: reminder never shows | `UnitOnTaxi`, `IsSwimming`: that quiet rule is skipped. Tooltip API (`C_TooltipInfo.GetBagItem`): any Consumable/Food & Drink item counts as Well Fed food. Item enums fall back to raw IDs (0, 5). `PLAYER_CONTROL_*` events under `pcall` |
-| Rebuff | same two APIs, and a class with tracked buffs; else off and `test` is blocked | `C_SpellBook.IsSpellKnown`, `IsPlayerSpell` or `IsSpellKnown` (any one); `UnitPowerMax` (missing or secret: `UnitPowerType` decides who uses mana); `UnitInRange` (missing or a secret result means the member counts as in range); `UNIT_AURA` payload (missing means every event rescans); `C_Spell.GetSpellTexture` (default icon); `IsInRaid`/`IsInGroup` |
+| Banner | none | `IsMounted`, `UnitIsAFK`: those checks are skipped. Visibility events registered under `pcall`, so absent events are skipped. `InsecureActionButtonTemplate` (missing: alerts can't be clicked); `C_CVar.GetCVarBool` or `GetCVarBool` (missing: clicks count on release); `IsModifierKeyDown` (missing: a modified click on food also starts the pause); `GetUnboundedStringWidth` (missing: the banner keeps its width) |
+| Food | `C_Spell.GetSpellName`, `C_UnitAuras.GetAuraDataBySpellName`: reminder never shows | `UnitOnTaxi`, `IsSwimming`: that quiet rule is skipped. Tooltip API (`C_TooltipInfo.GetBagItem`): any Consumable/Food & Drink item counts as Well Fed food. Item enums fall back to raw IDs (0, 5). `PLAYER_CONTROL_*` events under `pcall`. `C_Item.GetItemNameByID`: the click tooltip says "your food" |
+| Rebuff | same two APIs, and a class with tracked buffs; else off and `test` is blocked | `C_SpellBook.IsSpellKnown`, `IsPlayerSpell` or `IsSpellKnown` (any one); `UnitPowerMax` (missing or secret: `UnitPowerType` decides who uses mana); `UnitInRange` (missing or a secret result means the member counts as in range); `UNIT_AURA` payload (missing means every event rescans); `C_Spell.GetSpellTexture` (default icon); `IsInRaid`/`IsInGroup`; `UnitGUID` (missing or secret: no click action for other members) |
 | Timed reminders | `C_Timer` only | `UnitIsAFK` |
 | Boosh | none | `C_ChatInfo.SendChatMessage` else `SendChatMessage`; `C_ChatInfo.InChatMessagingLockdown` (missing means chat is never locked); `LE_PARTY_CATEGORY_INSTANCE` (missing means no instance chat) |
 | Minimap button | none | shown on every client, no compartment needed. Addon compartment entry is retail only (TOC fields) |
 | Bag Rules | `ItemLocation`: `sort`/`preview` say "this client has no ItemLocation API" | `BagItemAutoSortButton` (missing prints "Clean Up button not found, use /espiutils bags sort"); combined-bag APIs (fall back to slot order); `C_Bank` and `BankPanel` (missing, or without a function the bank sort needs: no bank sort, and bag sorts leave the bank alone); `C_Bank.ShouldUsePlayerBagsInBank` (missing means each tab sorts alone); `C_Item.CanBeRefunded` (missing means no refund check); `/espiutils bags probe` lists every API it uses that the client lacks |
 | Quest sort | the full `C_QuestLog` set it calls (log, watches, tags, `GetQuestDifficultyLevel`) and `C_PlayerInfo.GetContentDifficultyQuestForPlayer`: no Sort button or automatic sorting; `on`, `sort` and `keepeasy` print "this game client isn't supported." | scaled level nil for a quest (its plain level is used); quest events under `pcall`; tracker frame `ObjectiveTrackerFrame` (missing prints a note and the command still works); `Constants.QuestWatchConsts` (missing means no cap); `C_SuperTrack` (missing means no waypoint to keep) |
-| Raw Materials | Dragonflight-era `C_TradeSkillUI` (`GetAllRecipeIDs`, `GetRecipeInfo`, `GetRecipeSchematic`, `GetBaseProfessionInfo`): no panel, no indexing, `mats list` prints "the craft list is empty; ..." or, with entries, "no reagents found for the craft list.", other `mats` commands need `ProfessionsFrame` | `Enum.CraftingReagentType` (basic slots typed differently are still read); `IsTradeSkillLinked`, `IsTradeSkillGuild`, `IsTradeSkillGuildMember`, `IsNPCCrafting` (missing means the window counts as your own); `IsDataSourceChanging` (missing means never changing) |
+| Raw Materials | Dragonflight-era `C_TradeSkillUI` (`GetAllRecipeIDs`, `GetRecipeInfo`, `GetRecipeSchematic`, `GetBaseProfessionInfo`): no panel, no indexing, `mats list` prints "the craft list is empty; ..." or, with entries, "no reagents found for the craft list.", `mats [count]`, `mats add` and `mats copy` with an empty list need `ProfessionsFrame` | `Enum.CraftingReagentType` (basic slots typed differently are still read); `IsTradeSkillLinked`, `IsTradeSkillGuild`, `IsTradeSkillGuildMember`, `IsNPCCrafting` (missing means the window counts as your own); `IsDataSourceChanging` (missing means never changing); `TooltipDataProcessor` and `Enum.TooltipDataType.Item` (missing means no tooltip line); bank events under `pcall` |
 | Mouseover Macros | macro API | `C_SpellBook` (missing means an empty spellbook: no name correction, no picker list; typed names are used as typed) |
 | Settings window | none | `Settings` API else `InterfaceOptions_AddCategory` |
 
@@ -210,6 +231,7 @@ Shows (persistent alert, title "Well Fed"):
 - Buff missing: "Food buff missing", rechecked every second while due.
 - Buff has `0 < remaining <= lead`: "Expires in m:ss", counting down in place (text edit, no re-push, no sound replay).
 - An expired buff (remaining <= 0) counts as missing.
+- Click: eats the food the bag scan found.
 - Buff matched by localized name of spell 19705, so every Well Fed version counts.
 
 Stays quiet when:
@@ -259,6 +281,7 @@ Rules:
 - Otherwise the buff with the least time left within `lead` reports "<Buff> expires in m:ss" (with " on <name>" after the buff for another member), with the spell's icon.
 - "mine" (Paladin): only auras the player cast are watched, and only an expiring one is reported. A blessing that is gone is never reported.
 - An entry whose spells the player does not know has nothing to scan.
+- Click: casts by spell name (highest known rank) on the unit in the alert. The single-target spell when known, else the group one; an expiring blessing is recast as the version seen; mage armor is the one last seen on the player, else the last known in the list. The click does nothing if the unit token now belongs to someone else.
 - Buffs with no expiration never expire in this logic (treated as present).
 - Hidden in combat, while dead and by the same banner rules as Well Fed; hidden in rested areas unless `hideResting` is off.
 - Aura events are tracked per unit and only while enabled and out of combat (party/solo: player and party units; raid: the global event filtered to group members, only for classes that buff the group). A payload that cannot touch a tracked buff is ignored.
@@ -281,12 +304,31 @@ Behavior:
 
 - Alert is timed (8 s), `timed` and `hold` (see Banner): waits for alive, out of combat, not AFK, no cinematic, and instance/PvP/mounted hide options. Does not expire while waiting.
 - When the interval elapses the alert is pushed and the interval restarts as a fallback. When the alert actually appears on screen the interval restarts from then and `lastShown` is saved.
-- On login, the interval resumes from `lastShown`: due time is `lastShown + minutes*60 - now`, minimum 0. Without a valid `lastShown`, or after enable or interval change, the interval starts over from now.
+- On login, the interval resumes from `lastShown`: due time is `lastShown + minutes*60 - now`, minimum 0. Without a valid `lastShown` (see Fallback to defaults), or after enable or interval change, the interval starts over from now.
 - Stagger: a due time is pushed back until no other reminder is due within 120 s, so reminders do not pile up.
-- Left-click dismisses. Right-click dismisses and delays the next reminder to 5 minutes from now (staggering may add more), also across a reload. Snooze only applies while enabled.
+- Left-click dismisses. Right-click dismisses and delays the next reminder to `general.snooze` minutes from now (staggering may add more), also across a reload, whether that is shorter or longer than the interval. Snooze only applies while enabled.
 - Disabling a reminder dismisses its alert and cancels its interval. Enabling or changing the interval restarts it.
 - `test` previews through the banner (ignores AFK and instance rules) and leaves the interval alone.
-- Reset (settings page) restores `enabled` true and the default minutes for all three.
+- Reset (settings page) restores `enabled` true and the default minutes for all three, and `snooze` to 5. Custom reminders are left alone; a note by the button says so.
+
+### Custom reminders
+
+Up to five reminders the player writes. Same reminder object as the three above, so the behavior above (stagger, snooze, AFK and instance rules) applies. Banner key `custom<id>`.
+
+Its own module (`custom`), started after `timed`: either can fail without stopping the other, and the shared settings page shows an Off note for the one that is off.
+
+Settings (`EspiUtilsAccountDB.customReminders`), account-wide, so the interval counts across characters:
+
+- `id`: whole number 1 to 5, unique. The settings row and the `<n>` in commands. Stays with the entry; deleting one doesn't renumber the others.
+- `title` up to 30 characters, `text` up to 60. Counted in UTF-8 characters. Control characters become a space, outer spaces are trimmed. Saved as typed; `|` is escaped only when shown (banner, chat, edit boxes).
+- `minutes` 1 to 180, default 30. `enabled` default true. `lastShown` set by the addon.
+- An entry with an empty `title` is a half-filled row: kept, with its text and minutes, but it never runs. Adding a title starts it; removing the title stops it and dismisses its alert. With no text either, the entry is dropped on the next load.
+
+Commands: `/espiutils custom [list | add <minutes> <title> | del <n> | on <n> | off <n> | test <n>]`. No word lists. `add` uses the first unused row and cuts a long title; with none unused it says so. `on` and `test` need a title.
+
+- Editing the title (not to or from empty) or text leaves the interval alone. Changing the minutes or enabling restarts it.
+- Deleting dismisses the alert and cancels the interval.
+- Settings page: five fixed rows (title, text, minutes, enabled, Preview, Clear) below the built-in reminders. A box saves when it loses the focus or a button in its row is clicked; Escape restores it.
 
 ## Boosh level-up alert (`Bewsh.lua`)
 
@@ -397,9 +439,9 @@ Behavior:
 - "already tracking those quests." when nothing would change.
 - Sort button: 44x20 on the tracker header, tooltip describes both clicks. Attached when the tracker frame exists (out of combat); else prints a note and the commands still work.
 
-## Raw Materials (`Materials.lua`, `MaterialsCore.lua`, `MaterialsPanel.lua`)
+## Raw Materials (`Materials.lua`, `MaterialsCore.lua`, `MaterialsPanel.lua`, `MaterialsTooltip.lua`)
 
-`MaterialsPanel.lua`: the Raw Materials panel on the professions window: draws what `Materials.lua`'s model gives it.
+`MaterialsPanel.lua`: the Raw Materials panel on the professions window: draws what `Materials.lua`'s model gives it. `MaterialsTooltip.lua`: the craft list line in item tooltips.
 
 Purpose: panel beside the professions window breaking the selected recipe, or the craft list, down to raw materials.
 
@@ -412,8 +454,9 @@ Settings (`EspiUtilsDB.materials`):
 | `countBank` | true | owned counts include bank and reagent bank |
 | `useIntermediates` | true | owned intermediates reduce raw totals, and still appear as their own rows |
 | `expandOthers` | true | expand reagents crafted by other professions once indexed |
+| `tooltip` | true | craft list line in item tooltips |
 | `recipes` | `{}` | recipe index: output item ID to `{ recipeID, yield, varies, profession, reagents }`; each reagent is `{ id, qty, otherRanks }`, `otherRanks` (optional) being the item IDs of its other quality ranks |
-| `list` | `{}` | craft list: `{ { recipeID, count, name }, ... }` |
+| `list` | `{}` | craft list: `{ { recipeID, count, name, profession }, ... }`; `profession` (optional) is the one that was open when the recipe was added |
 
 Recipe index:
 
@@ -427,8 +470,8 @@ Breakdown (`MaterialsCore`, pure, no WoW API):
 - Owned counts add all quality ranks of a reagent together; the row shows the first rank's item.
 - Crafts needed = `ceil(need / yield)` per intermediate, after leftovers of earlier crafts in the same breakdown are used. Leftovers get no row. Craft steps are ordered so each comes after the steps that make its reagents.
 - With `useIntermediates`, a shared pool of owned intermediates is taken first and used once across the whole list.
-- `expandOthers` off skips recipes from another profession than the open window.
-- Outputs: raw rows `{ id, need, have, short, name }` sorted by shortage descending then name; craft steps; entries. Entries whose reagents cannot be read are left out; nil if none can be read.
+- `expandOthers` off skips recipes from another profession than the listed recipe's own, whichever window is open. That is the profession saved with the entry, else the indexed one. Only a recipe with neither uses the open window's; with none open it expands everything.
+- Outputs: raw rows `{ id, need, have, short, name }` sorted by shortage descending then name; the other quality ranks by item ID (`ranks`); craft steps; entries. Entries whose reagents cannot be read are left out; nil if none can be read.
 - Panel lines: "Craft N x item" for each intermediate step, then the listed recipes last. N counts crafts; " (makes M)" follows when a craft makes more than one.
 
 Craft list:
@@ -438,7 +481,19 @@ Craft list:
 - While the list has entries the panel shows one combined breakdown for everything on it and ignores the Create box.
 - With an empty list, the panel follows the Create box count (polled every 0.25 s) and the selected recipe.
 
-Commands: `/espiutils mats [count | add [count] | list | clear | on | off | status | panel]`. `count` or no argument prints the selected recipe's breakdown (needs an open profession window and a selected recipe; count defaults to the Create box, minimum 1). `status` prints on/off, panel state, known recipe count, craft list length. `panel` toggles the panel. An undocumented `debug` prints the selected recipe's reagent slots.
+Tooltip line:
+
+- `Craft list: need N, have M`, or `have all` when nothing is short, on every quality rank of each material row. Only while the module and `tooltip` are on and the list has entries. Forbidden tooltips and secret item IDs are skipped.
+- An item with its own row uses that row, even if it is also another row's rank.
+- Numbers are remembered until the list, settings, recipe index, bags or bank change. Recipes that can't be fully read are tried again after 5 s.
+
+Shopping list:
+
+- **Copy list** (or `mats copy`) opens a window with one `Nx item` line per row that is short, N being the shortage, in the panel's order, selected for Ctrl+C. Escape closes it. The button is disabled with nothing short.
+- It covers the craft list, or the selected recipe while the list is empty. `mats copy` needs no profession window for the craft list; for the selected recipe it needs one open. It prints a message instead of opening when nothing is short or no reagents are found.
+- An open window follows the breakdown, including item names that load late (shown as `item:<id>` until then). Text is replaced and reselected only when it changes; with nothing left short it says "Nothing is short."
+
+Commands: `/espiutils mats [count | add [count] | list | copy | clear | on | off | status | panel | tooltip]`. `count` or no argument prints the selected recipe's breakdown (needs an open profession window and a selected recipe; count defaults to the Create box, minimum 1). `status` prints on/off, panel state, known recipe count, craft list length. `panel` toggles the panel. `tooltip` toggles the tooltip line. An undocumented `debug` prints the selected recipe's reagent slots.
 
 Panel refreshes are debounced and skipped in combat (refreshed at combat end), except after a change to the craft list, which always redraws. A count being typed is saved before an entry is added or removed or the list is cleared. Panel attaches to `ProfessionsFrame` out of combat, waiting for the addon to load if needed. It picks up the recipe already selected.
 
@@ -485,7 +540,7 @@ What the addon deliberately does not do, as far as the code, README and CHANGELO
 
 - No reminder in combat, while dead, or during cinematics (previews also wait for these).
 - Food does not remind on a flight path or when the bags hold no food that gives Well Fed. It does not track other consumables.
-- Rebuff does not track classes without an entry in its table, and it reports nothing for a gone Paladin blessing. It never casts for the player.
+- Rebuff does not track classes without an entry in its table, and it reports nothing for a gone Paladin blessing. It casts only when the alert is clicked.
 - Rebuff and Food show nothing when the client hides aura data.
 - Bag Rules does not sort in combat, does not touch bags marked "Ignore this bag" or bank tabs left out of Clean Up, and never overrides Shift-click Clean Up. It does not delete or sell anything.
 - Quest sort does not add or remove tracked quests when automatic (only `sort` and `keepeasy` change what is tracked), and does not change tracker order in combat.

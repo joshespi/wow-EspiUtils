@@ -7,6 +7,7 @@ local helpers = require("helpers")
 local GLOBALS = {
     "C_Timer", "GetTime", "CreateFrame", "UIParent", "InCombatLockdown", "UnitIsDeadOrGhost",
     "IsMounted", "IsInInstance", "UnitIsAFK", "geterrorhandler", "wipe", "GameTooltip",
+    "C_CVar", "GetCVarBool", "UnitGUID", "IsModifierKeyDown",
 }
 
 describe("Banner", function()
@@ -90,6 +91,22 @@ describe("Banner", function()
     local function Queued(key)
         return Banner.Update(key, "probe")
     end
+
+    it("widens for long text, up to a limit, and shrinks back", function()
+        local width
+        frame.SetWidth = function(_, value) width = value end
+        title.GetUnboundedStringWidth = function(self) return 10 * #self.text end
+        detail.GetUnboundedStringWidth = title.GetUnboundedStringWidth
+        local function WidthFor(text)
+            Push({ key = "custom1", title = "Tea", text = text, duration = 8 })
+            return width
+        end
+        assert.equal(300, WidthFor("short"))
+        assert.equal(364, WidthFor(("x"):rep(30)))
+        assert.equal(480, WidthFor(("x"):rep(60)))
+        assert.equal(300, WidthFor("short"))
+        assert.is_false(title.wordWrap)
+    end)
 
     describe("priority", function()
         it("shows a timed alert over a persistent one, then the persistent one again", function()
@@ -728,5 +745,287 @@ describe("Banner", function()
             assert.equal("fed", Shown())
             assert.equal(0, snoozes)
         end)
+    end)
+
+    describe("click to fix", function()
+        local used, onPress, guids, tip, creations, withClick, protected
+
+        before_each(function()
+            general.clickFix = true
+            used, onPress, guids, tip, creations = {}, false, { party1 = "Bob" }, nil, 0
+            withClick, protected = true, false
+            _G.C_CVar = { GetCVarBool = function(name) return name == "ActionButtonUseKeyDown" and onPress end }
+            _G.UnitGUID = function(unit) return guids[unit] end
+            _G.IsModifierKeyDown = function() return false end
+            function _G.GameTooltip.SetOwner(_, owner) tooltipOwner = owner end
+            function _G.GameTooltip.SetText(_, text) tip = text end
+            function _G.GameTooltip.Show() end
+            -- What Blizzard's template does: one edge of a click runs that mouse button's action.
+            _G.CreateFrame = function(kind, name, parent, template)
+                local b = ui.CreateFrame(kind, name, parent, template)
+                if template == "InsecureActionButtonTemplate" then
+                    creations = creations + 1
+                    function b.IsProtected() return protected end
+                    if withClick then
+                        b:SetScript("OnClick", function(self, mouse, down)
+                            local a, n = self.attributes or {}, mouse == "LeftButton" and "1" or "2"
+                            if down == onPress and a["type" .. n] then
+                                used[#used + 1] = { a["type" .. n], a["spell" .. n] or a["item" .. n], a["unit" .. n] }
+                            end
+                        end)
+                    end
+                end
+                return b
+            end
+        end)
+
+        local function Button() return ui.Find({ template = "InsecureActionButtonTemplate" })[1] end
+        local function Edge(mouse, down)
+            for _, script in ipairs({ "PreClick", "OnClick", "PostClick" }) do Button():Fire(script, mouse, down) end
+        end
+        local function Use(mouse)
+            Edge(mouse or "LeftButton", true)
+            Edge(mouse or "LeftButton", false)
+        end
+        local function Clickable() return Button() ~= nil and Button():IsVisible() end
+        local function Food(id)
+            return { key = "food", action = { type = "item", item = "item:" .. (id or 1), label = "eat Bread", pause = 12,
+                pausedText = "Food just used. You can click again in a few seconds." } }
+        end
+        local function Buff(extra)
+            local action = { type = "spell", spell = "Fort", unit = "party1", guid = "Bob", label = "cast Fort on Bob" }
+            for k, v in pairs(extra or {}) do action[k] = v end
+            return { key = "rebuff", action = action }
+        end
+        local function Attributes()
+            local count = 0
+            for _ in pairs(Button().attributes or {}) do count = count + 1 end
+            return count
+        end
+
+        it("casts on the alert's unit once per click, whichever edge the client acts on", function()
+            Push(Buff())
+            assert.is_true(Clickable())
+            assert.same({ "AnyUp", "AnyDown" }, Button().clicks)
+            for _, press in ipairs({ false, true }) do
+                used, onPress = {}, press
+                Use()
+                assert.same({ { "spell", "Fort", "party1" } }, used)
+                assert.equal(0, Attributes())
+            end
+            Use()
+            assert.equal(2, #used) -- spells have no pause
+        end)
+
+        it("pauses for as long as the action says, and not without a pause", function()
+            local alert = Food()
+            alert.action.pause, alert.action.pausedText = 3, "Wait."
+            Push(alert)
+            Use()
+            Button():Fire("OnEnter")
+            assert.equal("Wait.", tip)
+            Use()
+            assert.equal(1, #used)
+            clock.Advance(3)
+            Use()
+            assert.equal(2, #used)
+            clock.Advance(3)
+            alert = Food()
+            alert.action.pause, alert.action.pausedText = nil, nil
+            Push(alert)
+            Use()
+            Use()
+            assert.equal(4, #used)
+        end)
+
+        it("does nothing on other mouse buttons, and starts no pause", function()
+            Push(Food())
+            Use("RightButton")
+            assert.same({}, used)
+            assert.equal("food", Shown())
+            Use()
+            assert.same({ { "item", "item:1" } }, used)
+        end)
+
+        for _, press in ipairs({ false, true }) do
+            it("pauses food for 12 seconds, acting on " .. (press and "press" or "release"), function()
+                onPress = press
+                Push(Food())
+                Use()
+                assert.equal(1, #used)
+                Push(Food())
+                Use()
+                Push(Food(2)) -- the first food ran out
+                clock.Advance(11.5)
+                Use()
+                assert.equal(1, #used)
+                assert.is_true(Clickable()) -- still catches the mouse
+                clock.Advance(0.5)
+                Use()
+                assert.same({ "item", "item:2" }, used[2])
+                assert.equal(2, #used)
+            end)
+        end
+
+        it("starts no pause when a press is released elsewhere before the client acts", function()
+            Push(Food())
+            Edge("LeftButton", true)
+            Use()
+            assert.equal(1, #used)
+        end)
+
+        it("pauses when the press acted and the release never came", function()
+            onPress = true
+            Push(Food())
+            Edge("LeftButton", true)
+            Use()
+            assert.equal(1, #used)
+        end)
+
+        it("still acts on the release if the client didn't act on the press as its setting says", function()
+            onPress = true
+            Push(Food())
+            Button():Fire("PreClick", "LeftButton", true)
+            Button():Fire("PostClick", "LeftButton", true)
+            Button():Fire("PreClick", "LeftButton", false)
+            assert.equal("item", Button().attributes.type1)
+            Button():Fire("PostClick", "LeftButton", false)
+            Button():Fire("PreClick", "LeftButton", true)
+            assert.equal(0, Attributes())
+        end)
+
+        it("starts no pause with a modifier key held", function()
+            Push(Food())
+            _G.IsModifierKeyDown = function() return true end
+            Use()
+            _G.IsModifierKeyDown = nil
+            used = {}
+            Use()
+            assert.equal(1, #used)
+        end)
+
+        it("works without the key-down setting's API", function()
+            _G.C_CVar, _G.GetCVarBool = nil, nil
+            Push(Food())
+            Use()
+            Use()
+            assert.equal(1, #used)
+        end)
+
+        it("does nothing once the unit is someone else, or hidden", function()
+            local SECRET = {}
+            addon.IsSecret = function(v) return v == SECRET end
+            Push(Buff())
+            for _, guid in ipairs({ "Eve", SECRET, false }) do
+                guids.party1 = guid or nil
+                Use()
+                assert.same({}, used)
+            end
+            guids.party1 = "Bob"
+            Use()
+            assert.equal(1, #used)
+        end)
+
+        it("replaces the action on a new push without the sound", function()
+            Push(Buff())
+            Push(Buff({ unit = "player", guid = false }))
+            Use()
+            assert.same({ { "spell", "Fort", "player" } }, used)
+            assert.equal(1, sounds)
+        end)
+
+        it("leaves alerts without an action, and timed alerts over one with it, as they were", function()
+            Push({ key = "plain" })
+            assert.is_nil(Button())
+            Banner.Dismiss("plain")
+            Push(Buff())
+            assert.is_true(Clickable())
+            Push({ key = "timed", duration = 5 })
+            assert.is_false(Clickable())
+            assert.is_true(frame:IsMouseEnabled())
+            Click("LeftButton")
+            assert.equal("rebuff", Shown())
+            assert.is_true(Clickable())
+            assert.equal(1, creations)
+        end)
+
+        it("follows the setting live", function()
+            general.clickFix = false
+            Push(Buff())
+            assert.is_nil(Button())
+            general.clickFix = true
+            Banner.Refresh()
+            clock.Advance(0)
+            assert.is_true(Clickable())
+            general.clickFix = false
+            Use() -- before the redraw
+            assert.same({}, used)
+            Banner.Refresh()
+            clock.Advance(0)
+            assert.is_false(Clickable())
+            assert.equal("rebuff", Shown())
+        end)
+
+        it("is hidden in move mode", function()
+            Push(Buff())
+            Banner.ToggleMove()
+            assert.is_false(Clickable())
+            Banner.ToggleMove()
+            assert.is_true(Clickable())
+        end)
+
+        it("hides with the banner in combat, never setting attributes then", function()
+            Push(Buff())
+            Button().SetAttribute = function() error("in combat") end
+            events:Fire("OnEvent", "PLAYER_REGEN_DISABLED")
+            assert.is_false(Clickable())
+            Use()
+            state.lockdown = true
+            Push(Buff({ spell = "Other" }))
+            Use()
+            assert.same({}, used)
+            Button().SetAttribute = nil
+            EndCombat()
+            assert.is_true(Clickable())
+            Use()
+            assert.same({ { "spell", "Other", "party1" } }, used)
+        end)
+
+        it("says what a click does, and that food is paused", function()
+            Push(Food())
+            Button():Fire("OnEnter")
+            assert.equal("Click to eat Bread", tip)
+            Use()
+            assert.equal("Food just used. You can click again in a few seconds.", tip)
+            Push(Buff())
+            Banner.Dismiss("food")
+            clock.Advance(0)
+            assert.equal("Click to cast Fort on Bob", tip)
+            Button():Fire("OnHide")
+            assert.is_nil(tooltipOwner)
+        end)
+
+        local failures = {
+            ["CreateFrame raises an error"] = function()
+                _G.CreateFrame = function()
+                    creations = creations + 1
+                    error("Couldn't find inherited node")
+                end
+            end,
+            ["the template has no click handler"] = function() withClick = false end,
+            ["the button is protected"] = function() protected = true end,
+        }
+        for name, Break in pairs(failures) do
+            it("shows alerts without clicks when " .. name, function()
+                Break()
+                Push(Buff())
+                Push(Buff({ spell = "Other" }))
+                assert.equal("rebuff", Shown())
+                assert.is_false(frame:IsMouseEnabled())
+                assert.is_false(Clickable())
+                assert.same({}, ui.Find({ parent = frame, kind = "Button" }))
+                assert.equal(1, creations)
+            end)
+        end
     end)
 end)

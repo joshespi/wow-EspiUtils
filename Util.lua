@@ -23,6 +23,18 @@ function EspiUtils.SubTable(store, key)
     return store[key]
 end
 
+-- Whether a and b are equal, tables by their contents.
+function EspiUtils.SameValue(a, b)
+    if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+    for k, v in pairs(a) do
+        if not EspiUtils.SameValue(v, b[k]) then return false end
+    end
+    for k in pairs(b) do
+        if a[k] == nil then return false end
+    end
+    return true
+end
+
 function EspiUtils.OnOff(on)
     return on and "on" or "off"
 end

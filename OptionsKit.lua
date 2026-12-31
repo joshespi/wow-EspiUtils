@@ -69,6 +69,13 @@ local function SetCheckEnabled(check, on)
     check.label:SetFontObject(on and "GameFontHighlight" or "GameFontDisable")
 end
 
+-- Makes a click on check, or on its label beside it, call set(on).
+local function WireCheck(check, label, set)
+    check.label = label
+    check:SetHitRectInsets(0, -(label:GetStringWidth() + 8), 0, 0)
+    check:SetScript("OnClick", function(self) set(self:GetChecked() and true or false) end)
+end
+
 -- opts.enabledIf: the check is greyed out while it returns false. The setter of the
 -- setting it depends on must call RefreshPanel so this updates.
 local function AddCheck(panel, label, tip, get, set, opts)
@@ -77,10 +84,7 @@ local function AddCheck(panel, label, tip, get, set, opts)
     local text = check:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
     text:SetPoint("LEFT", check, "RIGHT", 4, 0)
     text:SetText(label)
-    check.label = text
-    -- make the label part of the click target
-    check:SetHitRectInsets(0, -(text:GetStringWidth() + 8), 0, 0)
-    check:SetScript("OnClick", function(self) set(self:GetChecked() and true or false) end)
+    WireCheck(check, text, set)
     Tooltip(check, tip)
     local enabledIf = opts and opts.enabledIf
     panel.refreshers[#panel.refreshers + 1] = function()
@@ -104,6 +108,52 @@ local function AddChecks(panel, settings, set, specs)
             function() return settings()[key] end,
             function(on) set(key, on) end, spec[4])
     end
+end
+
+-- A dimmed or normal line of text in an overview row.
+local function RowText(row, x, width, text, font)
+    local fs = row:CreateFontString(nil, "ARTWORK", font)
+    fs:SetPoint("LEFT", x, 0)
+    fs:SetWidth(width)
+    fs:SetJustifyH("LEFT")
+    fs:SetWordWrap(false)
+    fs:SetText(text)
+    return fs
+end
+
+-- One feature on the main page: checkbox, name, a few words and an Open button. spec:
+--   name, about, open(); get() and set(on), left out for a feature without a switch;
+--   offText: why its module is off. Such a row is greyed and never calls get or set.
+local function AddFeatureRow(panel, spec)
+    local row = CreateFrame("Frame", nil, panel)
+    row:SetPoint("TOPLEFT", 12, panel.y)
+    row:SetSize(PAGE_WIDTH - 8, 26)
+    local off = spec.offText
+    row.title = RowText(row, 34, 132, spec.name, off and "GameFontDisable" or "GameFontHighlight")
+    RowText(row, 172, 310, spec.about, off and "GameFontDisable" or "GameFontNormalSmall")
+    row.open = NewButton(row, 60, 22, "Open")
+    row.open:SetPoint("LEFT", 488, 0)
+    row.open:SetScript("OnClick", spec.open)
+    if off then
+        row:EnableMouse(true)
+        Tooltip(row, off)
+    end
+    if spec.get then
+        local check = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
+        check:SetPoint("LEFT", 0, 0)
+        row.check = check
+        if off then
+            check:SetChecked(false)
+            check:SetEnabled(false)
+            -- a disabled button shows no tooltip without this; not on every client
+            if check.SetMotionScriptsWhileDisabled then check:SetMotionScriptsWhileDisabled(true) end
+            Tooltip(check, off)
+        else
+            WireCheck(check, row.title, spec.set)
+            panel.refreshers[#panel.refreshers + 1] = function() check:SetChecked(spec.get()) end
+        end
+    end
+    panel.y = panel.y - 28
 end
 
 -- A whole-number box from min to max. set returns false for a value out of range,
@@ -146,12 +196,25 @@ local function AddCopyBox(panel, value, width)
     panel.y = panel.y - 30
 end
 
+-- One button per spec { label, onClick, width, tip }. A label may be a function returning the text;
+-- it is read again after a click and on every refresh.
 local function AddButtons(panel, specs)
     local x = 16
     for _, spec in ipairs(specs) do
-        local button = NewButton(panel, spec.width or 130, 22, spec.label)
+        local label = spec.label
+        local changing = type(label) == "function"
+        local button = NewButton(panel, spec.width or 130, 22, not changing and label or nil)
         button:SetPoint("TOPLEFT", x, panel.y)
-        button:SetScript("OnClick", spec.onClick)
+        if changing then
+            local function Refresh() button:SetText(label()) end
+            panel.refreshers[#panel.refreshers + 1] = Refresh
+            button:SetScript("OnClick", function()
+                spec.onClick()
+                Refresh()
+            end)
+        else
+            button:SetScript("OnClick", spec.onClick)
+        end
         Tooltip(button, spec.tip)
         x = x + (spec.width or 130) + 8
     end
@@ -187,6 +250,7 @@ EspiUtils.OptionsKit = {
     AddCheck = AddCheck,
     AddSettingCheck = AddSettingCheck,
     AddChecks = AddChecks,
+    AddFeatureRow = AddFeatureRow,
     AddNumber = AddNumber,
     AddButtons = AddButtons,
     AddCopyBox = AddCopyBox,

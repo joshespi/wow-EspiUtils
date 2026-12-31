@@ -6,6 +6,16 @@ describe("Util", function()
     local addon
     before_each(function() addon = helpers.FakeAddon() end)
 
+    it("SameValue compares tables by their contents, both ways", function()
+        local Same = addon.SameValue
+        assert.is_true(Same(nil, nil))
+        assert.is_true(Same({ a = 1, b = { c = 2 } }, { b = { c = 2 }, a = 1 }))
+        assert.is_false(Same({ a = 1 }, { a = 1, b = 2 }))
+        assert.is_false(Same({ a = 1, b = 2 }, { a = 1 }))
+        assert.is_false(Same({ b = { c = 2 } }, { b = { c = 3 } }))
+        assert.is_false(Same({}, nil))
+    end)
+
     describe("ApplyDefaults", function()
         local DEFAULTS = { on = true, size = 10, name = "x" }
 

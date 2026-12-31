@@ -64,6 +64,39 @@ describe("Widgets", function()
         end)
     end)
 
+    describe("NewCopyWindow", function()
+        local window, box
+
+        before_each(function()
+            restore()
+            restore = helpers.SaveGlobals({ "CreateFrame", "UISpecialFrames" })
+            _G.CreateFrame = ui.CreateFrame
+            _G.UISpecialFrames = {}
+            helpers.AddCopyWindowStubs(ui)
+            window = addon.NewCopyWindow("EspiUtilsTest", "Test", "Nothing is short.")
+            box = ui.Find({ kind = "EditBox" })[1]
+            window.Open("a\nb")
+        end)
+
+        it("selects the text again only when it changes", function()
+            local selected = box.highlighted
+            box:ClearFocus()
+            window.Update("a\nb")
+            assert.equal(selected, box.highlighted)
+            window.Update("c")
+            assert.equal("c", box:GetText())
+            assert.equal(selected + 1, box.highlighted)
+            assert.is_false(box:HasFocus())
+        end)
+
+        it("closes on Escape, registered for when the box has no focus", function()
+            assert.is_true(window.IsShown())
+            box:Fire("OnEscapePressed")
+            assert.is_false(window.IsShown())
+            assert.same({ "EspiUtilsTest" }, _G.UISpecialFrames)
+        end)
+    end)
+
     describe("NewPool", function()
         local made, pool
 

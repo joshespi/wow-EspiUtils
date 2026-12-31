@@ -31,6 +31,9 @@ local MODULES = {
         table = "food" },
     { key = "timed", title = "Timed reminders", plural = true, init = EspiUtils.InitializeTimedReminders,
         store = "settings", table = "timedReminders" },
+    -- After timed, and apart from it: a failure here leaves the built-in reminders working.
+    { key = "custom", title = "Custom reminders", plural = true, init = EspiUtils.InitializeCustomReminders,
+        store = "account", table = "customReminders" },
     { key = "rebuff", title = "Rebuff reminders", plural = true, init = EspiUtils.InitializeRebuff,
         store = "settings", table = "rebuff" },
     { key = "bags", title = "Bag Rules", init = EspiUtils.InitBagRules, store = "account", table = "bags",
@@ -85,17 +88,6 @@ local function LegacyEnabled(name)
     return ok and enabled
 end
 
-local function SameValue(a, b)
-    if type(a) ~= "table" or type(b) ~= "table" then return a == b end
-    for k, v in pairs(a) do
-        if not SameValue(v, b[k]) then return false end
-    end
-    for k in pairs(b) do
-        if a[k] == nil then return false end
-    end
-    return true
-end
-
 -- A copy of a module table without the keys the module writes by itself.
 local function WithoutRuntime(settings, runtime)
     local copy = CopyTable(settings)
@@ -109,7 +101,7 @@ end
 local function IsUntouched(module, store, current)
     local runtime = module.legacy.runtime
     local defaults = runtime and type(store.legacyDefaults) == "table" and store.legacyDefaults[module.key]
-    return type(defaults) == "table" and SameValue(WithoutRuntime(current, runtime), defaults)
+    return type(defaults) == "table" and EspiUtils.SameValue(WithoutRuntime(current, runtime), defaults)
 end
 
 local function RecordDefaults(module, store)
@@ -213,6 +205,40 @@ local function HandleMinimap(action)
     Print("Minimap button: " .. (button.GetSettings().hide and "hidden" or "shown") .. ".")
 end
 
+local function HandleSound(action)
+    local general = EspiUtils.General
+    if action == "on" or action == "off" then
+        general.Set("sound", action == "on")
+    elseif action == "next" then
+        general.NextSound()
+    elseif action ~= "" and action ~= "status" then
+        Print("Use /espiutils sound [on | off | next | status].")
+        return
+    end
+    Print(("Alert sound: %s (%s)."):format(EspiUtils.OnOff(general.GetSettings().sound), general.SoundLabel()))
+end
+
+local function HandleClick(action)
+    local general = EspiUtils.General
+    if action == "on" or action == "off" then
+        general.Set("clickFix", action == "on")
+    elseif action ~= "" and action ~= "status" then
+        Print("Use /espiutils click [on | off | status].")
+        return
+    end
+    Print(("Click an alert to fix it: %s."):format(EspiUtils.OnOff(general.GetSettings().clickFix)))
+end
+
+local function HandleSnooze(action)
+    local general = EspiUtils.General
+    if action ~= "" and not general.SetSnooze(tonumber(action)) then
+        Print(("Enter a whole number from 1 to %d minutes."):format(general.MAX_SNOOZE))
+        return
+    end
+    Print(("Right-click snoozes posture, water and stand up for %d min."):format(general.GetSnooze()))
+    if EspiUtils.ready.custom then Print("Your custom reminders use the same snooze.") end
+end
+
 -- What COMMANDS reads from the module files while loading has a fallback: a file that failed to
 -- load must not stop the rest of the addon.
 
@@ -243,8 +269,17 @@ local COMMANDS = {
     { names = timedWords, options = "timed",
         usage = ("<%s> [on | off | status | interval <minutes> | test]"):format(table.concat(timedWords, "|")),
         run = function(action, value, word) EspiUtils.HandleTimedReminderCommand(word, action, value) end },
+    { names = { "custom" }, module = "custom", options = "timed",
+        usage = "custom " .. Usage("CustomReminders") .. " - your own timed reminders",
+        run = function(action, value) EspiUtils.HandleCustomReminderCommand(action, value) end },
     { names = { "move" }, usage = "move [reset] - move and resize the alert banner (shared by all characters)",
         run = HandleMove },
+    { names = { "click" }, usage = "click [on | off | status] - click a Well Fed or rebuff alert to eat or cast",
+        run = HandleClick },
+    { names = { "sound" }, usage = "sound [on | off | next | status] - the alert sound",
+        run = HandleSound },
+    { names = { "snooze" }, usage = "snooze [minutes] - how long a right-click delays a timed reminder",
+        run = HandleSnooze },
     { names = { "minimap" }, module = "minimap", usage = "minimap [show | hide | reset] - the minimap button",
         run = HandleMinimap },
     { names = { "bags", "bag" }, options = "bags",

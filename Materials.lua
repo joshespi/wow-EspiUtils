@@ -2,13 +2,15 @@
 -- crafts in the Create box. Recipes are indexed by output item while a profession is
 -- open and saved per character, so intermediates from other professions resolve too.
 -- Recipes added to the craft list are summed into one breakdown instead.
--- Holds the data, settings and chat commands; the panel that shows them is MaterialsPanel.lua.
+-- Holds the data, settings and chat commands; the panel that shows them is MaterialsPanel.lua,
+-- the line in item tooltips MaterialsTooltip.lua.
 
 local _, EspiUtils = ...
 
 local Print = EspiUtils.Printer("Materials", "66ccff")
-local Core = EspiUtils.MaterialsCore   -- both loaded first (see the TOC)
+local Core = EspiUtils.MaterialsCore   -- all loaded first (see the TOC)
 local Panel = EspiUtils.MaterialsPanel
+local Tooltip = EspiUtils.MaterialsTooltip
 
 local DEFAULTS = {
     enabled = true,
@@ -16,6 +18,7 @@ local DEFAULTS = {
     countBank = true,
     useIntermediates = true,
     expandOthers = true,
+    tooltip = true,
 }
 
 local db                    -- EspiUtilsDB.materials
@@ -26,9 +29,19 @@ local indexed = {}          -- recipeID -> true once fully read this session
 
 local view                  -- what MaterialsPanel's Attach returned; nil until the panel exists
 
--- Called after every change to what the panel shows. The panel debounces its refreshes.
-local function OnChanged()
+local copyWindow            -- the shopping list window; nil until first opened
+local RefreshCopy           -- brings an open copy window up to date; set below
+
+-- Draws the same numbers again. The panel debounces its refreshes.
+local function Redraw()
     if view then view.Refresh() end
+    RefreshCopy()
+end
+
+-- Called after every change to what the panel shows.
+local function OnChanged()
+    Tooltip.Forget()
+    Redraw()
 end
 
 -- Around every change to the craft list. A focused count box commits first, or it would later
@@ -37,7 +50,9 @@ local function CommitTyping()
     if view then view.CommitFocusedBox() end
 end
 local function OnListChanged()
+    Tooltip.Forget()
     if view then view.ListChanged() end
+    RefreshCopy()
 end
 
 local TS = C_TradeSkillUI
@@ -149,15 +164,20 @@ local function RecipeName(id)
     return info and info.name
 end
 
--- The src table MaterialsCore.ComputeList reads, built from the live WoW sources.
+-- The src table MaterialsCore.ComputeList reads, built from the live WoW sources. Its incomplete
+-- field turns true when a listed recipe's reagents couldn't all be read (yet).
 local function BuildSource(store, index)
-    return {
+    local src
+    src = {
         recipes = index,
         settings = store,
         profession = CurrentProfession(),
         reagents = function(id)
             local schematic = TS.GetRecipeSchematic(id, false)
-            if schematic then return (ReadReagents(schematic)), ReadYield(schematic) end
+            local reagents, complete
+            if schematic then reagents, complete = ReadReagents(schematic) end
+            if not complete or #reagents == 0 then src.incomplete = true end
+            if schematic then return reagents, ReadYield(schematic) end
         end,
         recipeName = RecipeName,
         owned = function(id)
@@ -165,6 +185,7 @@ local function BuildSource(store, index)
         end,
         itemName = ItemName,
     }
+    return src
 end
 
 -- Combined breakdown of craft list entries (see MaterialsCore.lua); nil when none can be read.
@@ -216,8 +237,8 @@ end
 -- Adds count of recipeID to the list, or adds count to its entry if it's already listed.
 local function AddToList(recipeID, count)
     CommitTyping()
-    -- Name saved now: it may not resolve later while another profession is open.
-    local entry = Core.AddEntry(craftList, recipeID, count, RecipeName(recipeID))
+    -- Name and profession saved now: they may not resolve later while another profession is open.
+    local entry = Core.AddEntry(craftList, recipeID, count, RecipeName(recipeID), CurrentProfession())
     OnListChanged()
     return entry
 end
@@ -242,6 +263,71 @@ local function ClearList()
     OnListChanged()
 end
 
+-- The selected recipe's preview needs the window the selection was made in.
+local function SelectedReady()
+    if not selectedRecipe or not (ProfessionsFrame and ProfessionsFrame:IsShown()) then
+        Print("open a profession and select a recipe first.")
+        return false
+    end
+    return true
+end
+
+-- Shopping list -------------------------------------------------------------------------
+
+-- What the panel shows: the craft list, or the selected recipe at count while it is empty.
+local function ShownBreakdown(count)
+    return Breakdown(#craftList > 0 and craftList or Preview(count))
+end
+
+local function CopyText()
+    return Core.ShortageText(ShownBreakdown(Panel.CraftCount()))
+end
+
+local UpdateCopy = EspiUtils.Debounce(function()
+    if copyWindow.IsShown() then copyWindow.Update(CopyText()) end
+end, 0.1)
+
+function RefreshCopy()
+    if copyWindow and copyWindow.IsShown() then UpdateCopy() end
+end
+
+-- Opens the window with what's short, or prints why there is nothing to copy. Works without
+-- the panel: the craft list needs no profession window.
+local function CopyShoppingList()
+    CommitTyping()
+    local listed = #craftList > 0
+    if not listed and not SelectedReady() then return end
+    local result = ShownBreakdown(Panel.CraftCount())
+    if not result then
+        Print(("no reagents found for the %s."):format(listed and "craft list" or "selected recipe"))
+        return
+    end
+    local text = Core.ShortageText(result)
+    if not text then
+        Print(("nothing is short for the %s."):format(listed and "craft list" or "selected recipe"))
+        return
+    end
+    if not copyWindow then
+        copyWindow = EspiUtils.NewCopyWindow("EspiUtilsShoppingList", "Shopping list", "Nothing is short.")
+        -- Item names load late. Listened for here too: the module's events are off while it is.
+        copyWindow.frame:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+        copyWindow.frame:SetScript("OnEvent", RefreshCopy)
+    end
+    copyWindow.Open(text)
+end
+
+-- Item tooltips -------------------------------------------------------------------------
+
+-- What the tooltip line reads (see MaterialsTooltip.lua).
+local tooltipSource = {
+    IsOn = function() return #craftList > 0 and db.enabled and db.tooltip end,
+    -- The craft list's breakdown (nil when none can be read), and whether all of it could be read.
+    Breakdown = function()
+        local src = BuildSource(db, recipes)
+        return Core.ComputeList(src, craftList), not src.incomplete
+    end,
+}
+
 -- Panel -------------------------------------------------------------------------------
 
 -- Shows or hides the panel and its toggle button to match the settings, once attached.
@@ -264,7 +350,9 @@ local model = {
     Clear = ClearList,
     AddSelected = function() AddToList(selectedRecipe, Panel.CraftCount()) end,
     -- An empty list previews the selected recipe at the Create box count.
-    Breakdown = function(count) return Breakdown(#craftList > 0 and craftList or Preview(count)) end,
+    Breakdown = ShownBreakdown,
+    Copy = CopyShoppingList,
+    Rendered = RefreshCopy,
     Selected = function() return selectedRecipe end,
     Select = function(recipeID)
         selectedRecipe = recipeID
@@ -290,14 +378,19 @@ events:SetScript("OnEvent", function(_, event)
     if event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_LIST_UPDATE" then
         ScheduleIndex()
     end
-    OnChanged()
+    -- Item names (which load often) and the end of combat change no numbers.
+    if event == "GET_ITEM_INFO_RECEIVED" or event == "PLAYER_REGEN_ENABLED" then Redraw() else OnChanged() end
 end)
+
+-- Crafting can use reagents straight from the bank. Not every client has both events.
+local BANK_EVENTS = { "PLAYERBANKSLOTS_CHANGED", "PLAYERREAGENTBANKSLOTS_CHANGED" }
 
 local function Register()
     for _, event in ipairs({ "TRADE_SKILL_SHOW", "TRADE_SKILL_LIST_UPDATE", "BAG_UPDATE_DELAYED",
         "GET_ITEM_INFO_RECEIVED", "PLAYER_REGEN_ENABLED" }) do
         events:RegisterEvent(event)
     end
+    EspiUtils.RegisterEvents(events, BANK_EVENTS)
 end
 
 local function SetEnabled(on)
@@ -323,6 +416,7 @@ function EspiUtils.InitializeMaterials(store)
     if not supported then return end
     -- No message when the frame is missing: the chat commands work without the panel.
     EspiUtils.WhenFrame(GetSchematicForm, "Blizzard_Professions", AttachPanel, { combat = true })
+    Tooltip.Attach(tooltipSource)
     if db.enabled then Register() end
 end
 
@@ -342,14 +436,6 @@ EspiUtils.Materials = {
 }
 
 -- Chat ----------------------------------------------------------------------------------
-
-local function SelectedReady()
-    if not selectedRecipe or not (ProfessionsFrame and ProfessionsFrame:IsShown()) then
-        Print("open a profession and select a recipe first.")
-        return false
-    end
-    return true
-end
 
 -- Prints the breakdown of entries, or missing when none of it can be read.
 local function PrintBreakdown(entries, missing)
@@ -373,7 +459,7 @@ local function ParseCount(text)
     return n and Core.ClampCount(n) or nil
 end
 
-local USAGE = "[count | add [count] | list | clear | on | off | status | panel]"
+local USAGE = "[count | add [count] | list | copy | clear | on | off | status | panel | tooltip]"
 EspiUtils.Materials.Usage = USAGE
 
 -- action is already lowercased by the /espiutils dispatcher; value is the text after it.
@@ -398,6 +484,9 @@ function EspiUtils.HandleMaterialsCommand(action, value)
         end
     elseif action == "panel" then
         SetPanelShown(not db.showPanel)
+    elseif action == "tooltip" then
+        EspiUtils.Materials.Set("tooltip", not db.tooltip)
+        Print(("craft list line in item tooltips %s."):format(EspiUtils.OnOff(db.tooltip)))
     elseif action == "add" then
         if not SelectedReady() then return end
         local count = ParseCount(value) or Panel.CraftCount()
@@ -406,6 +495,8 @@ function EspiUtils.HandleMaterialsCommand(action, value)
     elseif action == "clear" then
         ClearList()
         Print("craft list cleared.")
+    elseif action == "copy" then
+        CopyShoppingList()
     elseif action == "list" then
         if #craftList == 0 then
             Print("the craft list is empty; select a recipe and use /espiutils mats add [count].")

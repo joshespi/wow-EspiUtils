@@ -11,6 +11,8 @@ local _, EspiUtils = ...
 
 local MAX_WAIT = 60 -- seconds a timed alert may wait unstarted while blocked before it is dropped
 local IDLE_ICON = "Interface\\Icons\\INV_Misc_Bell_01"
+local MIN_WIDTH, MAX_WIDTH = 300, 480 -- the frame widens for long text, up to MAX_WIDTH
+local TEXT_MARGIN = 64 -- what the icon and the padding take of the width
 local MIN_SCALE, MAX_SCALE, SCALE_STEP = 0.5, 2, 0.1
 local DEFAULT_POINT = { "TOP", "TOP", 0, -42 } -- on UIParent, until the banner is moved
 local MOVE_HINT = "Drag to move. Scroll to resize."
@@ -37,7 +39,7 @@ EspiUtils.Banner = Banner
 -- Frame -------------------------------------------------------------------------
 
 local frame = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
-frame:SetSize(300, 54)
+frame:SetSize(MIN_WIDTH, 54)
 frame:SetFrameStrata("MEDIUM") -- below the world map and other full-screen panels (HIGH)
 frame:SetClampedToScreen(true)
 frame:SetBackdrop({
@@ -60,6 +62,9 @@ icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 
 local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 title:SetPoint("TOPLEFT", icon, "TOPRIGHT", 10, 0)
+title:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -10, -10)
+title:SetJustifyH("LEFT")
+title:SetWordWrap(false)
 
 local detail = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 detail:SetPoint("BOTTOMLEFT", icon, "BOTTOMRIGHT", 10, 0)
@@ -89,8 +94,8 @@ local function CanPreview()
 end
 
 -- Whether persistent and timed alerts may show now: alive, out of combat, no cinematic,
--- and not where the player asked to hide them. Timed alerts (posture, water, stand up)
--- also wait while AFK and can be hidden in instances.
+-- and not where the player asked to hide them. Timed alerts (posture, water, stand
+-- up, custom) also wait while AFK and can be hidden in instances.
 local function Visibility()
     if not CanPreview() then return false, false end
     local general = EspiUtils.General.GetSettings()
@@ -184,6 +189,113 @@ local function Pick()
     return best
 end
 
+-- Click to fix ----------------------------------------------------------------------
+
+-- An alert's action is run by a button from Blizzard's InsecureActionButtonTemplate that covers
+-- the frame. That template isn't protected, so neither is the banner, which can still hide in combat.
+-- The button only holds an action while a click is being handled (PreClick to PostClick), so what
+-- it does is always checked at that moment, and nothing is left over when combat starts.
+local clickButton -- nil until an action first needs it; false when this client can't make one
+local pausedUntil = 0 -- when an action with a pause works again
+local pressed = false -- the mouse button that started the pause hasn't come up yet
+
+-- The action a click runs now, nil when there is none.
+local function ClickAction()
+    if unlocked or not current or not EspiUtils.General.GetSettings().clickFix then return end
+    return current.alert.action
+end
+
+local function Paused(action)
+    return action.pause and GetTime() < pausedUntil
+end
+
+-- Whether action.unit is still the player the alert is about: tokens move when the roster changes.
+local function SameUnit(action)
+    if not action.guid then return true end
+    local guid = UnitGUID(action.unit)
+    return not EspiUtils.IsSecret(guid) and guid == action.guid
+end
+
+-- Has a left click run action; nil for nothing. Other mouse buttons never have one.
+local function SetClick(button, action)
+    if combat or InCombatLockdown() then return end
+    action = action or {}
+    button:SetAttribute("type1", action.type)
+    button:SetAttribute("spell1", action.spell)
+    button:SetAttribute("unit1", action.unit)
+    button:SetAttribute("item1", action.item)
+end
+
+local function ClickTip()
+    local action = ClickAction()
+    if not action then return end
+    if Paused(action) then return action.pausedText end
+    return "Click to " .. action.label
+end
+
+local function RefreshClickTip()
+    if GameTooltip:IsOwned(clickButton) then EspiUtils.ShowTooltip(clickButton, "ANCHOR_BOTTOM", ClickTip()) end
+end
+
+-- One click runs PreClick, the action and PostClick twice, for the press and for the release.
+-- The template acts on only one of them, chosen by the client's "cast on key down" setting.
+local function ActsOnPress()
+    local GetBool = C_CVar and C_CVar.GetCVarBool or GetCVarBool
+    return GetBool and GetBool("ActionButtonUseKeyDown") and true or false
+end
+
+local function PreClick(self, _, down)
+    if down then pressed = false end
+    local action = ClickAction()
+    -- The release of the click that started the pause may still act, in case the client didn't on the press.
+    local ready = action and (pressed or not Paused(action)) and SameUnit(action)
+    SetClick(self, ready and action or nil)
+end
+
+local function PostClick(self, button, down)
+    down = down and true or false
+    local action = ClickAction()
+    -- With a modifier key held, the attributes set above don't match and nothing was used.
+    if button == "LeftButton" and down == ActsOnPress() and not (IsModifierKeyDown and IsModifierKeyDown())
+        and action and action.pause and not Paused(action) then
+        pausedUntil = GetTime() + action.pause
+        pressed = down
+    end
+    if not down then pressed = false end
+    SetClick(self, nil)
+    RefreshClickTip()
+end
+
+-- The button, or false when the client lacks the template or anything else goes wrong: alerts then
+-- work without clicks. It joins the banner last, once it is known not to be protected.
+local function MakeClickButton()
+    local button
+    local ok = pcall(function()
+        button = CreateFrame("Button", nil, nil, "InsecureActionButtonTemplate")
+        button:Hide()
+        assert(button:GetScript("OnClick") and not button:IsProtected())
+        button:RegisterForClicks("AnyUp", "AnyDown")
+        button:SetScript("PreClick", PreClick)
+        button:SetScript("PostClick", PostClick)
+        EspiUtils.SetTooltip(button, ClickTip, "ANCHOR_BOTTOM")
+        button:SetScript("OnHide", function(self)
+            if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+        end)
+        button:SetParent(frame)
+        button:SetAllPoints(frame)
+    end)
+    return ok and button
+end
+
+-- Shows the button only over an alert with an action. Render calls this only out of combat.
+local function UpdateClickButton()
+    local action = ClickAction()
+    if action and clickButton == nil then clickButton = MakeClickButton() end
+    if not clickButton then return end
+    clickButton:SetShown(action ~= nil)
+    RefreshClickTip()
+end
+
 -- What the frame shows now, so a countdown tick only touches what changed.
 local shown = {}
 local function SetIfChanged(field, value, widget, method)
@@ -193,6 +305,14 @@ local function SetIfChanged(field, value, widget, method)
     end
 end
 
+-- Widens the frame to fit the title and text just set. Countdown ticks don't call it, so the frame
+-- keeps still while one runs.
+local function FitWidth()
+    if not detail.GetUnboundedStringWidth then return end
+    local text = math.max(title:GetUnboundedStringWidth(), detail:GetUnboundedStringWidth())
+    frame:SetWidth(math.min(MAX_WIDTH, math.max(MIN_WIDTH, math.ceil(text) + TEXT_MARGIN)))
+end
+
 function Render()
     if unlocked then
         -- The alert on screen is covered by the move hint: hold its countdown until locked.
@@ -200,8 +320,10 @@ function Render()
         wipe(shown) -- the move hint overwrites what the cache describes
         title:SetText("Alerts")
         detail:SetText(MOVE_HINT)
+        FitWidth()
         icon:SetTexture(IDLE_ICON)
         frame:EnableMouse(true)
+        UpdateClickButton()
         frame:Show()
         return
     end
@@ -219,8 +341,10 @@ function Render()
     current = entry
     SetIfChanged("title", alert.title, title, "SetText")
     SetIfChanged("text", alert.text or "", detail, "SetText")
+    FitWidth()
     SetIfChanged("icon", alert.icon or IDLE_ICON, icon, "SetTexture")
     SetIfChanged("mouse", alert.duration ~= nil, frame, "EnableMouse")
+    UpdateClickButton()
     frame:Show()
     -- The one place the alert sound plays: whenever a different alert comes on screen.
     if appeared and EspiUtils.General.GetSettings().sound then
@@ -237,10 +361,14 @@ end
 -- Events arrive in bursts (several frames react to the same one): render once, next frame.
 local RequestRender = EspiUtils.Debounce(Render)
 
--- alert: { key, title, text, icon, duration, timed, hold, preview, onShow, onRightClick, tooltip = { title, text } }
+-- alert: { key, title, text, icon, duration, timed, hold, preview, onShow, onRightClick, tooltip = { title, text }, action }
 -- timed: wait while AFK and obey "hide in instances"; hold: wait for as long as it takes instead
 -- of being dropped after MAX_WAIT; preview: ignore the hide options. onShow (alerts with a
 -- duration): runs when the alert first comes on screen, not when it resumes after combat.
+-- action (alerts without a duration): what a left click does, with "clickFix" on:
+-- { type = "spell", spell, unit, guid, label } or { type = "item", item = "item:<id>", label }.
+-- label finishes "Click to ..."; guid: the click does nothing once unit is someone else.
+-- pause: seconds after a click before another counts, with pausedText as the tooltip meanwhile.
 -- Pushing a key that is already queued or showing replaces it. The banner redraws on the
 -- next frame, so a burst of pushes (countdown ticks, Banner.Test) renders once.
 function Banner.Push(alert)
@@ -261,7 +389,7 @@ end
 -- For countdown ticks: changes the text of the alert queued under key in place. Unlike
 -- Push it keeps the alert's timer and place, and never replays the sound; only the detail
 -- line is redrawn, and only if that alert is on screen. False when key isn't queued (Push
--- it instead). Other fields (title, icon) need a Push.
+-- it instead). Other fields (title, icon, action) need a Push.
 function Banner.Update(key, text)
     local entry = Find(key)
     if not entry then return false end

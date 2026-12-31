@@ -69,7 +69,7 @@ describe("settings pages", function()
 
     before_each(function()
         restore = helpers.SaveGlobals({ "CreateFrame", "InCombatLockdown", "Settings", "GetCursorPosition", "geterrorhandler",
-            "strtrim", "UIParent", "UISpecialFrames" })
+            "strtrim", "UIParent", "UISpecialFrames", "C_Timer", "GetTime", "GetServerTime", "CopyTable" })
         _G.geterrorhandler = function() return error end
         ui, pages, opened, inCombat = PageUI(), {}, {}, false
         _G.CreateFrame = ui.CreateFrame
@@ -189,7 +189,9 @@ describe("settings pages", function()
             addon.QuestSort = Recorder("QuestSort", { enabled = false, order = "desc" })
             addon.Materials = Recorder("Materials", { enabled = true, showPanel = true })
             addon.Bewsh = Recorder("Bewsh", { enabled = false }, { Story = "Story." })
-            addon.General = Recorder("General", { sound = true })
+            addon.General = Recorder("General", { sound = true, clickFix = true }, { MAX_SNOOZE = 60,
+                SoundLabel = function() return "Raid warning" end,
+                GetSnooze = function() return 5 end })
             addon.MinimapButton = Recorder("MinimapButton", { hide = false })
             addon.Banner = Recorder("Banner")
             for _, key in ipairs({ "rebuff", "timed", "quests", "materials", "bewsh", "minimap" }) do
@@ -208,6 +210,16 @@ describe("settings pages", function()
             return found
         end
 
+        it("steps the sound from its button and shows the new name", function()
+            local label = "Raid warning"
+            addon.General.SoundLabel = function() return label end
+            addon.General.NextSound = function() label = "Ready check" end
+            Show("Espi Utils", "Button")
+            local button = ui.Find({ kind = "Button", text = "Sound: Raid warning" })[1]
+            button:Fire("OnClick")
+            assert.equal("Sound: Ready check", button:GetText())
+        end)
+
         local function Click(check, on)
             check:SetChecked(on)
             check:Fire("OnClick")
@@ -219,9 +231,11 @@ describe("settings pages", function()
                 ["Class Rebuff"] = { true, true },
                 ["Timed Reminders"] = { true },
                 ["Quest Tracker"] = { false, true },
-                ["Raw Materials"] = { true, true, false, false, false },
+                ["Raw Materials"] = { true, true, false, false, false, false },
                 ["Boosh (Level Up)"] = { false, false, false },
-                ["Espi Utils"] = { true, false, false, false, true },
+                -- the feature rows, then the reminder options and the minimap button
+                ["Espi Utils"] = { false, true, true, true, true, false, false, true, false,
+                    true, false, false, false, true, true },
             }) do
                 local ticked = {}
                 for i, check in ipairs(Show(title, "CheckButton")) do ticked[i] = check:GetChecked() end
@@ -235,8 +249,219 @@ describe("settings pages", function()
             assert.same({ "Materials.Set", "countBank", true }, Click(Show("Raw Materials", "CheckButton")[3], true))
             assert.same({ "Bewsh.Set", "guild", true }, Click(Show("Boosh (Level Up)", "CheckButton")[2], true))
             local main = Show("Espi Utils", "CheckButton")
-            assert.same({ "General.Set", "hideMounted", true }, Click(main[2], true))
-            assert.same({ "MinimapButton.SetShown", false }, Click(main[5], false))
+            local function Labelled(label)
+                for _, check in ipairs(main) do
+                    if check.label and check.label:GetText() == label then return check end
+                end
+            end
+            assert.same({ "General.Set", "hideMounted", true }, Click(Labelled("Hide while mounted"), true))
+            assert.same({ "MinimapButton.SetShown", false }, Click(Labelled("Show minimap button"), false))
+        end)
+
+        -- The main page's feature row called name.
+        local function Feature(name)
+            for _, w in ipairs(ui.created) do
+                if w.title and w.title:GetText() == name then return w end
+            end
+        end
+
+        -- Shows the main page with every feature's module ready.
+        local function ShowFeatures()
+            addon.Bags = Recorder("Bags", { enabled = true })
+            addon.ready.bags, addon.ready.custom, addon.ready.mouseover = true, true, true
+            Show("Espi Utils", "Frame")
+        end
+
+        it("switches each feature through its module's setter", function()
+            ShowFeatures()
+            for name, call in pairs({
+                ["Class Rebuff"] = { "Rebuff.SetEnabled", false },
+                ["Posture"] = { "Timed.SetEnabled", "posture", false },
+                ["Water"] = { "Timed.SetEnabled", "water", false },
+                ["Stand up"] = { "Timed.SetEnabled", "standup", false },
+                ["Bag Rules"] = { "Bags.Set", "enabled", false },
+                ["Quest Tracker"] = { "QuestSort.SetEnabled", false },
+                ["Raw Materials"] = { "Materials.SetEnabled", false },
+                ["Boosh"] = { "Bewsh.Set", "enabled", false },
+            }) do
+                local check = Feature(name).check
+                check:SetChecked(false)
+                calls = {}
+                check:Fire("OnClick")
+                assert.same(call, calls[1], name)
+            end
+            Click(Feature("Food Reminder").check, true)
+            assert.is_true(addon.Food.settings.enabled)
+        end)
+
+        it("opens each feature's page", function()
+            ShowFeatures()
+            for _, name in ipairs({ "Food Reminder", "Water", "Custom reminders", "Mouseover Macros", "Boosh" }) do
+                Feature(name).open:Fire("OnClick")
+            end
+            assert.same({ "Food Reminder", "Timed Reminders", "Timed Reminders", "Mouseover Macros",
+                "Boosh (Level Up)" }, opened)
+            assert.is_nil(Feature("Custom reminders").check)
+            assert.is_nil(Feature("Mouseover Macros").check)
+        end)
+
+        it("greys a feature whose module is off without calling into it", function()
+            addon.ready.food, addon.ready.rebuff, addon.ready.timed = nil, nil, nil
+            addon.Food, addon.Rebuff, addon.Timed = nil, nil, nil
+            local shown = {}
+            addon.ShowTooltip = function(owner, _, text) shown[owner] = text end
+            Show("Espi Utils", "Frame")
+            addon.RefreshOptions()
+            for name, key in pairs({ ["Food Reminder"] = "food", ["Class Rebuff"] = "rebuff", ["Water"] = "timed",
+                ["Bag Rules"] = "bags" }) do
+                local row = Feature(name)
+                assert.is_false(row.check.enabled, name)
+                assert.is_false(row.check:GetChecked(), name)
+                assert.is_nil(row.check.scripts.OnClick, name)
+                row:Fire("OnEnter")
+                row.check:Fire("OnEnter")
+                assert.equal(key .. " didn't start", shown[row])
+                assert.is_true(row.mouse) -- or its tooltip never shows
+                assert.equal(key .. " didn't start", shown[row.check])
+            end
+        end)
+
+        it("has no switch for a class without tracked buffs", function()
+            addon.Rebuff.HasBuffs = function() return false end
+            ShowFeatures()
+            assert.is_nil(Feature("Class Rebuff").check)
+        end)
+
+        it("updates the open main page after a chat command", function()
+            local restoreSlash = helpers.SaveGlobals({ "SlashCmdList", "strtrim", "SLASH_ESPIUTILS1",
+                "SLASH_ESPIUTILS2", "SLASH_ESPIUTILS_BAGS1", "SLASH_ESPIUTILS_BAGS2", "SLASH_ESPIUTILS_MO1",
+                "SLASH_ESPIUTILS_MO2", "EspiUtils_OnCompartmentClick", "EspiUtils_OnCompartmentEnter",
+                "EspiUtils_OnCompartmentLeave" })
+            _G.SlashCmdList, _G.strtrim = {}, helpers.Strtrim
+            Show("Espi Utils", "Frame")
+            local ready = addon.ready
+            -- The help lines read these while loading; a Recorder would answer with a function.
+            for _, key in ipairs({ "Rebuff", "Timed", "QuestSort", "Materials", "Bewsh" }) do addon[key].Usage = "" end
+            assert(loadfile("EspiUtils.lua"))("EspiUtils", addon)
+            addon.ready = ready
+            addon.HandleFoodCommand = function(action) addon.Food.SetEnabled(action == "on") end
+            assert.is_false(Feature("Food Reminder").check:GetChecked())
+            _G.SlashCmdList.ESPIUTILS("food on")
+            assert.is_true(Feature("Food Reminder").check:GetChecked())
+            restoreSlash()
+        end)
+
+        describe("custom reminders", function()
+            local BLANK = { "", "", "30" }
+            local boxes
+
+            before_each(function()
+                local clock = helpers.FakeClock(0)
+                _G.C_Timer, _G.GetTime, _G.GetServerTime = clock.C_Timer, clock.GetTime, clock.GetTime
+                _G.CopyTable = helpers.CopyTable
+                addon.General.MAX_SNOOZE = 60
+                assert(loadfile("TimedReminders.lua"))("EspiUtils", addon)
+                addon.Timed = Recorder("Timed", nil, { MAX_MINUTES = 180, List = function() return {} end })
+            end)
+
+            local function Open(list)
+                addon.InitializeCustomReminders(list or {})
+                addon.ready.custom = true
+                boxes = {}
+                for _, box in ipairs(Show("Timed Reminders", "EditBox")) do
+                    if box.Commit then boxes[#boxes + 1] = box end
+                end
+                assert.equal(15, #boxes)
+            end
+            -- The title, text and minutes boxes of a row.
+            local function Row(id)
+                local texts = {}
+                for i = 1, 3 do texts[i] = boxes[(id - 1) * 3 + i]:GetText() end
+                return texts
+            end
+            local function Type(id, field, text)
+                local box = boxes[(id - 1) * 3 + field]
+                box:SetFocus()
+                box:SetText(text)
+                return box
+            end
+            local function Press(label, id) ui.Find({ kind = "Button", text = label })[id]:Fire("OnClick") end
+            local function Check(id) return ui.Find({ kind = "CheckButton" })[id] end
+
+            it("saves a box when it loses the focus, and keeps a row without a title", function()
+                Open()
+                assert.same(BLANK, Row(2))
+                Type(2, 2, "Fresh water"):ClearFocus()
+                assert.same({ "", "Fresh water", "30" }, Row(2))
+                assert.is_false(Check(2):GetChecked())
+                addon.RefreshOptions()
+                assert.same({ "", "Fresh water", "30" }, Row(2))
+                Type(2, 1, " Cat "):ClearFocus()
+                assert.same({ "Cat", "Fresh water", "30" }, Row(2))
+                assert.is_true(Check(2):GetChecked())
+            end)
+
+            it("doesn't overwrite a box being typed in", function()
+                Open()
+                Type(1, 1, "Half a ti")
+                addon.RefreshOptions()
+                assert.equal("Half a ti", Row(1)[1])
+            end)
+
+            it("shows a typed | as typed and doesn't escape it again on each save", function()
+                local list = {}
+                Open(list)
+                Type(1, 1, "a||b"):ClearFocus() -- the client's text for a typed a|b
+                assert.equal("a|b", list[1].title)
+                assert.equal("a||b", Row(1)[1])
+                Type(1, 1, "a||bc"):ClearFocus()
+                assert.equal("a|bc", list[1].title)
+            end)
+
+            it("restores minutes out of range and says the range", function()
+                Open()
+                Type(1, 3, "181"):Fire("OnEnterPressed")
+                assert.equal("30", Row(1)[3])
+                assert.same({ "Minutes: Whole number from 1 to 180." }, addon.messages)
+            end)
+
+            it("saves what is typed before a click, and clears only its own row", function()
+                local list = {}
+                Open(list)
+                Type(1, 1, "Cat")
+                Press("Preview", 1)
+                assert.equal("Banner.Preview", calls[#calls][1])
+                Type(2, 1, "Dog")
+                Check(2):SetChecked(false)
+                Check(2):Fire("OnClick")
+                assert.is_false(list[2].enabled)
+                Type(1, 2, "typed, not saved")
+                Press("Clear", 1)
+                assert.same(BLANK, Row(1))
+                assert.equal(1, #list)
+                assert.same({ "Dog", "", "30" }, Row(2))
+            end)
+
+            it("asks for a title instead of previewing or enabling an empty row", function()
+                Open()
+                Press("Preview", 3)
+                assert.same({ "Custom reminder 3 needs a title first." }, addon.messages)
+                Check(3):SetChecked(true)
+                Check(3):Fire("OnClick")
+                assert.is_false(Check(3):GetChecked())
+            end)
+
+            it("shows each module's part of the page while the other is off", function()
+                addon.ready.timed = nil
+                Open()
+                assert.equal(1, #ui.Find({ text = "|cffff6060Off:|r timed didn't start" }))
+            end)
+
+            it("says why the custom reminders are off below the built-in ones", function()
+                Show("Timed Reminders", "EditBox")
+                assert.equal(1, #ui.Find({ text = "|cffff6060Off:|r custom didn't start" }))
+                assert.equal(1, #ui.Find({ kind = "Button", text = "Reset to defaults" }))
+            end)
         end)
 
         it("says so when the class has no tracked buffs", function()
@@ -440,11 +665,6 @@ describe("settings pages", function()
 
         it("adds spells from the picker and closes it with the page", function()
             _G.UISpecialFrames = {}
-            _G.CreateFrame = function(...)
-                local w = ui.CreateFrame(...)
-                if w.template == "BasicFrameTemplateWithInset" then w.TitleText = w:CreateFontString() end
-                return w
-            end
             Click("Pick spells")
             local picker = ui.Find({ template = "BasicFrameTemplateWithInset" })[1]
             assert.is_true(picker:IsShown())

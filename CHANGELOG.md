@@ -1,5 +1,17 @@
 ﻿# Changelog
 
+## 1.23.0
+
+- The main settings page now shows every feature with its on/off checkbox, what it does and an **Open** button for its page. A feature that failed to start is greyed out; hover over it to see why.
+- Click a Well Fed alert to eat the food it found, or a rebuff alert to cast the missing or expiring buff on the player it names. Hover over the alert to see what a click will do. After eating, clicks are ignored for 12 seconds so you don't eat twice. These two alerts now catch mouse clicks; turn off "Click an alert to fix it" on the main settings page, or use `/espiutils click off`, to click through them again.
+- Choose the alert sound: raid warning (still the default), ready check, alarm clock, map ping or Battle.net toast. Click the Sound button on the main settings page to step through them, or use `/espiutils sound next`. `/espiutils sound on` and `off` turn the sound on and off.
+- Choose how long a right-click snoozes the posture, water and stand up reminders, from 1 to 60 minutes (5 by default), on the Timed Reminders page or with `/espiutils snooze <minutes>`.
+- Write up to five reminders of your own, with a title, text and interval, on the Timed Reminders page or with `/espiutils custom add <minutes> <title>`. All your characters share them, and they snooze and wait like the built-in ones.
+- The alert banner widens for long text instead of cutting it off at the usual width.
+- Raw Materials: item tooltips show what your craft list needs, for example "Craft list: need 12, have 5", on every quality rank of the item. Turn it off on the Raw Materials page or with `/espiutils mats tooltip`.
+- Raw Materials: a **Copy list** button (or `/espiutils mats copy`) shows what you're short of as text, one line like `12x Copper Bar` per item, ready to copy with Ctrl+C.
+- Raw Materials: with "Expand other professions' recipes" off, each recipe on the craft list now goes by its own profession. The totals used to change with the profession window that was open.
+
 ## 1.22.0
 
 - The bank's Clean Up button uses the Bag Rules sort too, for the character and warband bank: same groups and order, with tradeable gear by required level. Each retail bank tab sorts within itself. Shift-click runs Blizzard's sort, and a new Bag Rules checkbox turns this off. `/espiutils bags bank` sorts the open bank.

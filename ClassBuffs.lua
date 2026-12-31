@@ -54,15 +54,17 @@ local trackedIds = {} -- spell IDs of this class's buffs
 -- cache[unit][entry]: the tracked aura's expiration time (0 when it doesn't expire) or false
 -- when it is missing. A unit with no cache table is read again on the next scan.
 -- seen[unit]: the auraInstanceIDs found there, so a removal event can be matched.
-local cache, seen = {}, {}
+-- version[unit][entry]: the name of the spell found there.
+local cache, seen, version = {}, {}, {}
 local trackedNames -- set of every entry's names; nil until built
 
 local function ForgetAuras(unit)
     if unit then
-        cache[unit], seen[unit] = nil, nil
+        cache[unit], seen[unit], version[unit] = nil, nil, nil
     else
         wipe(cache)
         wipe(seen)
+        wipe(version)
     end
 end
 
@@ -138,12 +140,12 @@ local function ManaUnits(list)
     return manaList
 end
 
--- The unit's cache table, created (with its seen table) on first use.
+-- The unit's cache table, created (with its seen and version tables) on first use.
 local function UnitCache(unit)
     local unitCache = cache[unit]
     if not unitCache then
         unitCache = {}
-        cache[unit], seen[unit] = unitCache, {}
+        cache[unit], seen[unit], version[unit] = unitCache, {}, {}
     end
     return unitCache
 end
@@ -188,6 +190,7 @@ local function EntryNames(entry)
             others[#others + 1] = name
         end
     end
+    entry.known = #names -- how many of names, from the first, the player can cast
     if #names > 0 then
         for _, name in ipairs(others) do names[#names + 1] = name end
     end
@@ -197,7 +200,7 @@ end
 
 local function ForgetNames()
     if not buffs then return end
-    for _, entry in ipairs(buffs) do entry.names, entry.iconId, entry.texture = nil, nil, nil end
+    for _, entry in ipairs(buffs) do entry.names, entry.known, entry.iconId, entry.texture = nil, nil, nil, nil end
     trackedNames = nil
     ForgetAuras()
 end
@@ -212,11 +215,11 @@ local function TrackedNames()
     return trackedNames
 end
 
--- EspiUtils.ReadAura for the first of names found on unit; false when none is.
+-- EspiUtils.ReadAura for the first of names found on unit, then that name; false when none is.
 local function FindAura(unit, names, filter)
     for _, name in ipairs(names) do
         local expiration, aura, secret = EspiUtils.ReadAura(unit, name, filter)
-        if expiration or secret then return expiration, aura, secret end
+        if expiration or secret then return expiration, aura, secret, name end
     end
     return false
 end
@@ -227,14 +230,16 @@ local function EntryExpiration(unit, entry, names)
     local unitCache = UnitCache(unit)
     local expiration = unitCache[entry]
     if expiration ~= nil then return expiration end
-    local aura, secret
-    expiration, aura, secret = FindAura(unit, names, entry.mine and "HELPFUL|PLAYER" or "HELPFUL")
+    local aura, secret, name
+    expiration, aura, secret, name = FindAura(unit, names, entry.mine and "HELPFUL|PLAYER" or "HELPFUL")
     if secret then return nil, true end
     if aura then
         local id = aura.auraInstanceID
         if id and not IsSecret(id) then seen[unit][id] = true else seen[unit].any = true end
     end
     unitCache[entry] = expiration
+    version[unit][entry] = name
+    if name and unit == "player" then entry.lastSeen = name end -- outlives the aura and the cache
     return expiration
 end
 
@@ -353,16 +358,48 @@ local function EntryTexture(entry)
     return entry.texture
 end
 
--- Evaluates the rebuff state for the shared reminder: text, icon (the shown buff's spell) and delay.
+-- The spell a click casts for entry on unit, by name: the client then casts the highest rank the
+-- player knows, where the IDs above are rank 1. A blessing is recast as the version on the unit,
+-- and a self buff with several versions (mage armors) as the one last seen on the player, else
+-- the last known one. Otherwise the first known: the single-target spell comes before the group one.
+local function SpellToCast(entry, unit)
+    local names = entry.names
+    local found
+    if entry.mine then
+        found = version[unit] and version[unit][entry]
+    elseif entry.target == "self" then
+        found = entry.lastSeen
+    end
+    for i = 1, entry.known do
+        if names[i] == found then return found end
+    end
+    return names[entry.target == "self" and entry.known or 1]
+end
+
+-- What a click on the alert does. A group member needs a GUID, so the click can tell when the unit
+-- token has passed to someone else; without one there is no action.
+local function CastAction(entry, unit)
+    local spell = SpellToCast(entry, unit)
+    if unit == "player" then
+        return { type = "spell", spell = spell, unit = unit, label = "cast " .. spell .. " on yourself" }
+    end
+    local guid = UnitGUID and UnitGUID(unit)
+    if IsSecret(guid) or not guid then return nil end
+    local whom = OnWhom(unit)
+    return { type = "spell", spell = spell, unit = unit, guid = guid,
+        label = "cast " .. spell .. (whom ~= "" and whom or " on a group member") }
+end
+
+-- Evaluates the rebuff state for the shared reminder: text, icon (the shown buff's spell), delay and action.
 local function Evaluate()
     local state, entry, unit, remaining, nextCheck = GetRebuffState(settings.lead)
     local name = entry and entry.names[1]
     local icon = entry and EntryTexture(entry)
     if state == "missing" then
-        return ("%s missing%s"):format(name, OnWhom(unit)), icon, nextCheck
+        return ("%s missing%s"):format(name, OnWhom(unit)), icon, nextCheck, CastAction(entry, unit)
     elseif state == "expiring" then
         local text, delay = EspiUtils.FormatCountdown(remaining) -- ticks once a second
-        return ("%s%s expires in %s"):format(name, OnWhom(unit), text), icon, delay
+        return ("%s%s expires in %s"):format(name, OnWhom(unit), text), icon, delay, CastAction(entry, unit)
     end
     -- Aura and roster events cover the other changes.
     return nil, nil, nextCheck

@@ -117,7 +117,16 @@ local function TrackAuras()
     end
 end
 
--- Evaluates the food state for the shared reminder: text, icon (nil: the default) and delay.
+local EAT_PAUSE = 12 -- seconds before another click counts: Well Fed takes about 10 to arrive
+
+-- What a click on the alert does: eat the food HasFoodItem found.
+local function EatAction()
+    local name = C_Item.GetItemNameByID and C_Item.GetItemNameByID(food.itemID)
+    return { type = "item", item = "item:" .. food.itemID, label = "eat " .. (name or "your food"),
+        pause = EAT_PAUSE, pausedText = "Food just used. You can click again in a few seconds." }
+end
+
+-- Evaluates the food state for the shared reminder: text, icon (nil: the default), delay and action.
 local function Evaluate()
     local state, remaining = GetFoodState()
     -- remaining is always > 0 here, so a lead of 0 never shows the countdown.
@@ -133,10 +142,10 @@ local function Evaluate()
     -- Can't eat while swimming. Recheck only when the reminder is due.
     if IsSwimming and IsSwimming() then return nil, nil, 1 end
     if state == "missing" then
-        return "Food buff missing", nil, 1 -- Check for entering water while the alert is up.
+        return "Food buff missing", nil, 1, EatAction() -- Check for entering water while the alert is up.
     end
     local text, delay = EspiUtils.FormatCountdown(remaining)
-    return "Expires in " .. text, nil, delay
+    return "Expires in " .. text, nil, delay, EatAction()
 end
 
 -- Food reminder API, shared by the slash command and the options screen.

@@ -4,7 +4,7 @@
 -- src = {
 --     recipes   = outputItemID -> { recipeID, yield, varies, profession, reagents },
 --     settings  = { useIntermediates, expandOthers },
---     profession = profession the open window reports (or nil),
+--     profession = profession the open window reports (or nil), for recipes with none of their own known,
 --     reagents  = function(recipeID) -> { { id, qty, otherRanks }, ... }, items per craft (nil: 1),
 --                 whether that varies; or nil when unreadable,
 --     recipeName = function(recipeID) -> string or nil,
@@ -24,7 +24,7 @@ local function Lookup(id, ctx, top)
     local src = ctx.src
     local entry = src.recipes[id]
     if not entry or entry.recipeID == top then return nil end
-    if not src.settings.expandOthers and entry.profession and src.profession and entry.profession ~= src.profession then
+    if not src.settings.expandOthers and entry.profession and ctx.profession and entry.profession ~= ctx.profession then
         return nil
     end
     return entry
@@ -51,6 +51,13 @@ local function NoteRanks(ranks, reagents)
                 if other ~= reagent.id then others[other] = true end
             end
         end
+    end
+end
+
+-- The profession a recipe was indexed under; nil when it isn't in the index.
+local function ProfessionOf(recipeID, recipes)
+    for _, entry in pairs(recipes) do
+        if entry.recipeID == recipeID then return entry.profession end
     end
 end
 
@@ -120,12 +127,13 @@ local function EntryName(entry, recipeName)
     return entry.name or recipeName(entry.recipeID) or ("recipe " .. entry.recipeID)
 end
 
--- Combined breakdown of a craft list (one entry for a single recipe). entries = { { recipeID, count, name }, ... } (name optional).
+-- Combined breakdown of a craft list (one entry for a single recipe). entries =
+-- { { recipeID, count, name, profession }, ... } (name and profession optional).
 -- One pass shares the bag stock of intermediates, the leftovers of their crafts and the material
 -- rows across every entry.
 -- Returns { entries = { {recipeID, name, count, yield} }, raw = { {id, need, have, short, name} },
--- steps = { {id, crafts, yield} }, varies }. Entries whose reagents can't be read are left out;
--- nil when none can be read.
+-- steps = { {id, crafts, yield} }, varies, ranks (see NoteRanks) }. Entries whose reagents
+-- can't be read are left out; nil when none can be read.
 local function ComputeList(src, entries)
     local ctx = {
         src = src,
@@ -152,6 +160,9 @@ local function ComputeList(src, entries)
         local reagents = reagentsOf[id]
         if reagents and #reagents > 0 then
             if variesOf[id] then ctx.varies = true end
+            if not src.settings.expandOthers then -- nothing else reads it, and the search is slow
+                ctx.profession = entry.profession or ProfessionOf(id, src.recipes) or src.profession
+            end
             for _, reagent in ipairs(reagents) do
                 Expand(reagent.id, reagent.qty * entry.count, ctx, id, {}, 1)
             end
@@ -165,6 +176,7 @@ local function ComputeList(src, entries)
     end
     if #result.entries == 0 then return nil end
     result.varies = ctx.varies
+    result.ranks = ctx.ranks
     result.steps = OrderSteps(ctx)
     for _, id in ipairs(ctx.raw) do
         local need = ctx.rawNeed[id]
@@ -180,8 +192,18 @@ local function ComputeList(src, entries)
     return result
 end
 
+-- The missing materials of a breakdown as text, one "12x Copper Bar" line per item in the
+-- breakdown's order; nil when nothing is short or there is no breakdown.
+local function ShortageText(result)
+    local lines = {}
+    for _, item in ipairs(result and result.raw or {}) do
+        if item.short > 0 then lines[#lines + 1] = ("%dx %s"):format(item.short, item.name) end
+    end
+    return #lines > 0 and table.concat(lines, "\n") or nil
+end
+
 -- Craft list ------------------------------------------------------------------------------
--- The saved list is { { recipeID, count, name }, ... } with one entry per recipe.
+-- The saved list is { { recipeID, count, name, profession }, ... } with one entry per recipe.
 
 -- A count as a whole number from 1 to MAX_COUNT.
 local function ClampCount(n)
@@ -189,8 +211,9 @@ local function ClampCount(n)
 end
 
 -- Adds count of recipeID to list, or adds count to its entry if it's already listed.
--- name is kept only on a new entry. Returns the entry.
-local function AddEntry(list, recipeID, count, name)
+-- name is kept only on a new entry; profession (optional) also fills in an entry without one.
+-- Returns the entry.
+local function AddEntry(list, recipeID, count, name, profession)
     local entry
     for _, e in ipairs(list) do
         if e.recipeID == recipeID then entry = e break end
@@ -199,18 +222,21 @@ local function AddEntry(list, recipeID, count, name)
         entry = { recipeID = recipeID, count = 0, name = name }
         list[#list + 1] = entry
     end
+    entry.profession = entry.profession or profession
     entry.count = ClampCount(entry.count + ClampCount(count))
     return entry
 end
 
 -- A clean copy of a saved list: entries need a numeric recipeID, counts become whole numbers
--- from 1 to MAX_COUNT (missing ones 1), names that aren't strings are dropped, and repeats of a recipe merge.
+-- from 1 to MAX_COUNT (missing ones 1), names that aren't strings and professions that
+-- aren't numbers are dropped, and repeats of a recipe merge.
 local function SanitizeList(list)
     local clean = {}
     for _, entry in ipairs(list) do
         if type(entry) == "table" and type(entry.recipeID) == "number" then
             AddEntry(clean, entry.recipeID, tonumber(entry.count) or 1,
-                type(entry.name) == "string" and entry.name or nil)
+                type(entry.name) == "string" and entry.name or nil,
+                type(entry.profession) == "number" and entry.profession or nil)
         end
     end
     return clean
@@ -220,6 +246,7 @@ EspiUtils.MaterialsCore = {
     MAX_DEPTH = MAX_DEPTH,
     MAX_COUNT = MAX_COUNT,
     ComputeList = ComputeList,
+    ShortageText = ShortageText,
     EntryName = EntryName,
     ClampCount = ClampCount,
     AddEntry = AddEntry,

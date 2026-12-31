@@ -8,7 +8,7 @@ local GLOBALS = {
     "CreateFrame", "C_Spell", "C_UnitAuras", "C_Timer", "C_Secrets", "issecretvalue", "wipe", "unpack",
     "GetTime", "IsPlayerSpell", "IsSpellKnown", "IsInRaid", "IsInGroup", "GetNumGroupMembers",
     "UnitExists", "UnitIsUnit", "UnitIsConnected", "UnitIsDeadOrGhost", "UnitIsVisible",
-    "UnitInRange", "UnitPowerType", "UnitPowerMax", "C_SpellBook", "UnitName", "IsPlayerInWorld",
+    "UnitInRange", "UnitPowerType", "UnitPowerMax", "C_SpellBook", "UnitName", "IsPlayerInWorld", "UnitGUID",
 }
 
 local SECRET = {} -- what the fake client treats as a secret value
@@ -597,6 +597,95 @@ describe("ClassBuffs", function()
             w.units.party1.auras = {}
             w.units.party1.name = SECRET
             assert.equals("Power Word: Fortitude missing", (Evaluate()))
+        end)
+    end)
+
+    describe("click action", function()
+        local EXTRA = { [7302] = "Ice Armor", [6117] = "Mage Armor", [25782] = "Greater Blessing of Might" }
+        local function Action() return (select(4, Evaluate())) end
+        local function Start(opts)
+            Load(opts)
+            _G.UnitGUID = function(u) return w.units[u].guid or "guid-" .. w.units[u].name end
+        end
+
+        before_each(function() for id, name in pairs(EXTRA) do SPELLS[id] = name end end)
+        after_each(function() for id in pairs(EXTRA) do SPELLS[id] = nil end end)
+
+        it("casts the single-target spell by name on the unit named", function()
+            Start({ class = "PRIEST", party = { "Bob" } })
+            assert.same({ type = "spell", spell = "Power Word: Fortitude", unit = "player",
+                label = "cast Power Word: Fortitude on yourself" }, Action())
+            Give("player", "Prayer of Fortitude")
+            Aura("player")
+            assert.same({ type = "spell", spell = "Power Word: Fortitude", unit = "party1", guid = "guid-Bob",
+                label = "cast Power Word: Fortitude on Bob" }, Action())
+        end)
+
+        it("casts the group spell when it is the only one known", function()
+            Start({ class = "PRIEST", known = { [21562] = true } })
+            assert.equals("Prayer of Fortitude", Action().spell)
+        end)
+
+        it("has none for a member whose GUID is hidden or missing", function()
+            Start({ class = "PRIEST", party = { "Bob" }, known = { [1243] = true } })
+            Give("player", "Power Word: Fortitude")
+            w.units.party1.guid = SECRET
+            local text, _, _, action = Evaluate()
+            assert.equals("Power Word: Fortitude missing on Bob", text)
+            assert.is_nil(action)
+            _G.UnitGUID = nil
+            assert.is_nil(Action())
+        end)
+
+        it("leaves a hidden name out of the label", function()
+            Start({ class = "PRIEST", party = { "Bob" }, known = { [1243] = true } })
+            Give("player", "Power Word: Fortitude")
+            w.units.party1.guid, w.units.party1.name = "guid", SECRET
+            assert.equals("cast Power Word: Fortitude on a group member", Action().label)
+        end)
+
+        it("casts the mage armor last seen, else the last known", function()
+            Start({ class = "MAGE", known = { [168] = true, [7302] = true } })
+            assert.equals("Ice Armor", Action().spell)
+            Give("player", "Frost Armor")
+            Aura("player")
+            assert.is_nil(Action())
+            w.units.player.auras = {}
+            Aura("player")
+            assert.equals("Frost Armor", Action().spell)
+        end)
+
+        it("never casts a version the player doesn't know", function()
+            Start({ class = "MAGE", known = { [168] = true } })
+            Give("player", "Mage Armor")
+            Evaluate()
+            w.units.player.auras = {}
+            Aura("player")
+            assert.equals("Frost Armor", Action().spell)
+        end)
+
+        it("recasts the blessing version that is expiring", function()
+            Start({ class = "PALADIN", party = { "Bob" }, lead = 120 })
+            Give("party1", "Greater Blessing of Might", 60)
+            Give("player", "Blessing of Might", 90)
+            local action = Action()
+            assert.equals("Greater Blessing of Might", action.spell)
+            assert.equals("party1", action.unit)
+            w.units.party1.auras = {}
+            Aura("party1")
+            action = Action()
+            assert.equals("Blessing of Might", action.spell)
+            assert.equals("player", action.unit)
+        end)
+
+        it("follows the roster", function()
+            Start({ class = "PRIEST", party = { "Bob" }, known = { [1243] = true } })
+            Give("player", "Power Word: Fortitude")
+            assert.equals("guid-Bob", Action().guid)
+            w.units.party1 = Unit("Eve")
+            Fire("GROUP_ROSTER_UPDATE")
+            timer.Flush()
+            assert.equals("guid-Eve", Action().guid)
         end)
     end)
 end)

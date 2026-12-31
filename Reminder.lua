@@ -4,7 +4,18 @@ local _, EspiUtils = ...
 -- decision whether an alert may show) lives in Banner.lua.
 
 local general = {} -- EspiUtils.InitGeneral replaces it with the saved settings
-local RAID_WARNING_SOUND_ID = 8959 -- SOUNDKIT.RAID_WARNING, for clients without SOUNDKIT
+
+-- Alert sounds, in the order the settings step through them. kit: the SOUNDKIT name. id: used when
+-- the client lacks that name; a sound without one is left off the list there. The first is the
+-- default and what plays for a choice this client lacks, so it needs an id.
+local SOUNDS = {
+    { choice = "raidwarning", label = "Raid warning", kit = "RAID_WARNING", id = 8959 },
+    { choice = "readycheck", label = "Ready check", kit = "READY_CHECK", id = 8960 },
+    { choice = "alarmclock", label = "Alarm clock", kit = "ALARM_CLOCK_WARNING_3" },
+    { choice = "map_ping", label = "Map ping", kit = "MAP_PING", id = 3175 },
+    { choice = "bnettoast", label = "Battle.net toast", kit = "UI_BNET_TOAST" },
+}
+local DEFAULT_SNOOZE, MAX_SNOOZE = 5, 60
 
 -- General settings (EspiUtilsAccountDB.general), shared by every reminder -----------
 
@@ -12,13 +23,54 @@ local GENERAL_DEFAULTS = {
     sound = false,              -- play a sound when a reminder appears
     hideMounted = false,        -- hide reminders while mounted
     hidePvP = false,            -- hide reminders in battlegrounds and arenas
-    timedHideInstances = false, -- hide the timed reminders (posture, water, stand up) inside instances
+    timedHideInstances = false, -- hide the timed reminders (posture, water, stand up, custom) inside instances
+    clickFix = true,            -- clicking a Well Fed or rebuff alert eats the food or casts the buff
+    soundChoice = SOUNDS[1].choice, -- which of SOUNDS plays
+    snooze = DEFAULT_SNOOZE,    -- minutes a right-click delays a timed reminder
 }
 
+-- The sound in list with that choice, and its place; nil when it isn't there.
+local function FindSound(list, choice)
+    for i, sound in ipairs(list) do
+        if sound.choice == choice then return sound, i end
+    end
+end
+
+local function KnownSound(choice)
+    return FindSound(SOUNDS, choice) ~= nil
+end
+
+local function ValidSnooze(minutes)
+    return EspiUtils.IsWholeInRange(minutes, 1, MAX_SNOOZE)
+end
+
+local function SoundID(sound)
+    return SOUNDKIT and SOUNDKIT[sound.kit] or sound.id
+end
+
+-- The sounds this client has.
+local function AvailableSounds()
+    local list = {}
+    for _, sound in ipairs(SOUNDS) do
+        if SoundID(sound) then list[#list + 1] = sound end
+    end
+    return list
+end
+
+-- The sound that plays, and its place in list. A saved choice this client lacks plays the default
+-- but stays saved: the account's settings are shared with the other client.
+local function CurrentSound(list)
+    local sound, i = FindSound(list, general.soundChoice)
+    if sound then return sound, i end
+    return list[1], 1
+end
+
 EspiUtils.General = {
+    MAX_SNOOZE = MAX_SNOOZE,
+    DEFAULT_SNOOZE = DEFAULT_SNOOZE,
     GetSettings = function() return general end,
     Set = function(key, value)
-        if GENERAL_DEFAULTS[key] == nil then return end
+        if type(GENERAL_DEFAULTS[key]) ~= "boolean" then return end
         general[key] = value and true or false
         EspiUtils.Banner.Refresh()
     end,
@@ -27,17 +79,47 @@ EspiUtils.General = {
         EspiUtils.Banner.Refresh()
     end,
     PlaySound = function()
-        PlaySound(SOUNDKIT and SOUNDKIT.RAID_WARNING or RAID_WARNING_SOUND_ID)
+        if PlaySound then PlaySound(SoundID(CurrentSound(AvailableSounds()))) end
+    end,
+    -- The name of the sound that plays.
+    SoundLabel = function()
+        return CurrentSound(AvailableSounds()).label
+    end,
+    -- false when choice isn't a sound this client has.
+    SetSound = function(choice)
+        if not FindSound(AvailableSounds(), choice) then return false end
+        general.soundChoice = choice
+        return true
+    end,
+    GetSnooze = function()
+        return general.snooze or DEFAULT_SNOOZE
+    end,
+    -- false unless minutes is a whole number from 1 to MAX_SNOOZE.
+    SetSnooze = function(minutes)
+        if not ValidSnooze(minutes) then return false end
+        general.snooze = minutes
+        return true
     end,
 }
 
--- store: EspiUtilsAccountDB.general. Anything that is not a boolean falls back to its default.
+-- Picks the sound after the one that plays now, and plays it.
+function EspiUtils.General.NextSound()
+    local list = AvailableSounds()
+    local _, i = CurrentSound(list)
+    EspiUtils.General.SetSound(list[i % #list + 1].choice)
+    EspiUtils.General.PlaySound()
+end
+
+-- store: EspiUtilsAccountDB.general. A value of the wrong type, an unknown sound or a snooze out of
+-- range falls back to its default.
 function EspiUtils.InitGeneral(store)
-    EspiUtils.ApplyDefaults(store, GENERAL_DEFAULTS, { typed = true })
+    EspiUtils.ApplyDefaults(store, GENERAL_DEFAULTS,
+        { typed = true, valid = { soundChoice = KnownSound, snooze = ValidSnooze } })
     general = store
 end
 
 -- Shared pieces of the Food and Rebuff reminders ------------------------------------
+
 -- o.key, o.title, o.icon: the banner alert's key, title and default icon.
 -- o.command: the slash command word; o.label: "Food"; o.defaults: saved defaults; o.maxLead.
 -- o.settings(): the saved table (nil before load).
@@ -45,7 +127,8 @@ end
 -- o.track(): runs on every update and visibility change once ready, before the hide checks
 --   (aura event registration).
 -- o.evaluate(): the module's state logic, run only when the banner can show it. Returns
---   text (nil hides the alert), icon (nil: o.icon) and delay (seconds until the next check, nil: none).
+--   text (nil hides the alert), icon (nil: o.icon), delay (seconds until the next check, nil: none)
+--   and action (what a click on the alert does, see Banner.Push; nil: nothing).
 -- o.canPreview(): optional extra gate for the preview.
 -- o.previewNote: optional text added to the "preview available" message.
 -- Returns the settings API used by the slash command and the options screen, plus
@@ -54,7 +137,7 @@ end
 function EspiUtils.NewBuffReminderAPI(o)
     local api = { MAX_LEAD = o.maxLead, GetSettings = o.settings }
     o.api = api
-    local timer, lastIcon
+    local timer, lastIcon, lastAction
 
     local function CancelTimer()
         if timer then
@@ -63,8 +146,8 @@ function EspiUtils.NewBuffReminderAPI(o)
         end
     end
 
-    local function Alert(text, icon)
-        return { key = o.key, title = o.title, text = text, icon = icon or o.icon }
+    local function Alert(text, icon, action)
+        return { key = o.key, title = o.title, text = text, icon = icon or o.icon, action = action }
     end
 
     function api.Hide()
@@ -86,14 +169,16 @@ function EspiUtils.NewBuffReminderAPI(o)
             api.Hide()
             return
         end
-        local text, icon, delay = o.evaluate()
+        local text, icon, delay, action = o.evaluate()
         if text then
-            -- Countdown ticks edit the showing alert in place; a new icon (another buff) needs a Push.
+            -- Countdown ticks edit the showing alert in place; a new icon (another buff) or
+            -- action needs a Push.
             local resolved = icon or o.icon
-            if not (resolved == lastIcon and EspiUtils.Banner.Update(o.key, text)) then
-                EspiUtils.Banner.Push(Alert(text, icon))
+            if not (resolved == lastIcon and EspiUtils.SameValue(action, lastAction)
+                and EspiUtils.Banner.Update(o.key, text)) then
+                EspiUtils.Banner.Push(Alert(text, icon, action))
             end
-            lastIcon = resolved
+            lastIcon, lastAction = resolved, action
         else
             api.Hide()
         end

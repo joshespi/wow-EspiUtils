@@ -14,17 +14,7 @@ local NewButton = EspiUtils.NewButton
 -- The "Pick spells" window: the spellbook with a search box. mo.Add takes the
 -- picked spell, then onAdded runs. Call picker.refresh() whenever it is shown.
 local function CreateSpellPicker(mo, onAdded)
-    local picker = CreateFrame("Frame", "EspiUtilsSpellPicker", UIParent, "BasicFrameTemplateWithInset")
-    picker:SetSize(380, 440)
-    picker:SetPoint("CENTER")
-    picker:SetFrameStrata("DIALOG")
-    picker:SetMovable(true)
-    picker:EnableMouse(true)
-    picker:RegisterForDrag("LeftButton")
-    picker:SetScript("OnDragStart", picker.StartMoving)
-    picker:SetScript("OnDragStop", picker.StopMovingOrSizing)
-    picker.TitleText:SetText("Pick spells")
-    table.insert(UISpecialFrames, "EspiUtilsSpellPicker")
+    local picker = EspiUtils.NewWindow("EspiUtilsSpellPicker", "Pick spells", 380, 440)
 
     local search = PlaceEditBox(picker, 330, 18, -34)
 

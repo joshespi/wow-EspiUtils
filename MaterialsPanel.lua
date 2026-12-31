@@ -7,6 +7,8 @@
 --     EntryName   = function(entry) -> name shown for a list entry,
 --     SetCount    = function(i, count), Remove = function(i), Clear = function(),
 --     AddSelected = function(): adds the selected recipe at the Create box count,
+--     Copy        = function(): opens the shopping list to copy,
+--     Rendered    = function(): called after each render, so an open copy window keeps up,
 --     Breakdown   = function(count) -> breakdown of the list, or of the selected recipe at count
 --                   while the list is empty (see Breakdown in Materials.lua); nil when unreadable,
 --     Selected    = function() -> selected recipeID or nil, Select = function(recipeID or nil),
@@ -231,6 +233,8 @@ local function RenderPanel()
     local result = model.Breakdown(lastCount)
     panel.add:SetEnabled(model.Selected() ~= nil)
     panel.clear:SetEnabled(listed)
+    panel.copy:SetEnabled(Core.ShortageText(result) ~= nil)
+    model.Rendered()
     local y = RenderList(list, result)
     panel.columns:SetShown(result ~= nil)
     panel.empty:SetShown(result == nil)
@@ -296,6 +300,12 @@ local function Attach(form, source)
     panel.clear:SetPoint("LEFT", panel.add, "RIGHT", 6, 0)
     panel.clear:SetScript("OnClick", function() model.Clear() end)
     EspiUtils.SetTooltip(panel.clear, function() return "Clear", "Empties the craft list." end)
+    panel.copy = NewButton("Copy list", 80)
+    panel.copy:SetPoint("LEFT", panel.clear, "RIGHT", 6, 0)
+    panel.copy:SetScript("OnClick", function() model.Copy() end)
+    EspiUtils.SetTooltip(panel.copy, function()
+        return "Copy list", "Shows what you're short of as text you can copy."
+    end)
     body = CreateFrame("Frame", nil, panel)
     body:SetSize(PANEL_WIDTH, 1) -- contents hang below it; the size only gives it a valid rect
     body:SetPoint("TOPLEFT", 0, LIST_TOP) -- moved below the craft list on render

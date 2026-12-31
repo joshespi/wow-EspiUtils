@@ -95,6 +95,7 @@ end
 function Widget:SetEnabled(on) self.enabled = on and true or false end
 function Widget:IsEnabled() return self.enabled end
 function Widget:GetFrameStrata() return "MEDIUM" end
+function Widget:GetScript(event) return self.scripts[event] end
 function Widget:SetScript(event, handler) self.scripts[event] = handler end
 -- Runs the event's handler as WoW would: self first, then the event's arguments.
 function Widget:Fire(event, ...)
@@ -123,6 +124,13 @@ end
 function Widget:EnableMouse(on) self.mouse = on and true or false end
 function Widget:IsMouseEnabled() return self.mouse == true end
 function Widget:EnableMouseWheel(on) self.mouseWheel = on and true or false end
+function Widget:SetParent(parent) self.parent = parent end
+function Widget:IsProtected() return false end
+function Widget:RegisterForClicks(...) self.clicks = { ... } end
+function Widget:SetAttribute(name, value)
+    self.attributes = self.attributes or {}
+    self.attributes[name] = value
+end
 function Widget:StartMoving() self.moving = true end
 function Widget:StopMovingOrSizing() self.moving = false end
 function Widget:SetScale(scale) self.scale = scale end
@@ -155,6 +163,7 @@ function M.FakeUI()
             shown = true, enabled = true, points = {}, scripts = {} }, Widget)
         ui.created[#ui.created + 1] = w
         w.seq = #ui.created
+        if template == "BasicFrameTemplateWithInset" then w.TitleText = ui.New("FontString", w) end
         return w
     end
     function ui.CreateFrame(kind, _, parent, template) return ui.New(kind, parent, template) end
@@ -171,6 +180,21 @@ function M.FakeUI()
         return found
     end
     return ui
+end
+
+-- What NewCopyWindow needs beyond the widgets above, added to ui's new widgets: the
+-- multi-line box's setup, and highlighted, the number of times its text was selected.
+function M.AddCopyWindowStubs(ui)
+    local New = ui.New
+    function ui.New(...)
+        local w = New(...)
+        for _, name in ipairs({ "SetMultiLine", "SetFontObject", "SetScrollChild", "SetCursorPosition" }) do
+            w[name] = function() end
+        end
+        w.highlighted = 0
+        function w.HighlightText(self) self.highlighted = self.highlighted + 1 end
+        return w
+    end
 end
 
 -- hooksecurefunc for plain tables: the original method runs first, then the hook, and the
@@ -362,6 +386,7 @@ end
 function M.LoadMaterials(addon)
     assert(loadfile("MaterialsCore.lua"))("EspiUtils", addon)
     assert(loadfile("MaterialsPanel.lua"))("EspiUtils", addon)
+    assert(loadfile("MaterialsTooltip.lua"))("EspiUtils", addon)
     assert(loadfile("Materials.lua"))("EspiUtils", addon)
 end
 

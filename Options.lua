@@ -21,11 +21,14 @@ local AddHeader = Kit.AddHeader
 local AddCheck = Kit.AddCheck
 local AddSettingCheck = Kit.AddSettingCheck
 local AddChecks = Kit.AddChecks
+local AddFeatureRow = Kit.AddFeatureRow
 local AddNumber = Kit.AddNumber
 local AddButtons = Kit.AddButtons
 local AddCopyBox = Kit.AddCopyBox
 local AddDefaults = Kit.AddDefaults
 local PreviewButton = Kit.PreviewButton
+local PlaceEditBox = Kit.PlaceEditBox
+local Tooltip = Kit.Tooltip
 local pages = {}   -- key -> panel
 local ordered = {}
 
@@ -90,27 +93,88 @@ local MOVE_BUTTON = {
     end,
 }
 
--- Registered after the subpages, so its page list comes from their titles.
+-- One of the built-in timed reminders, for the overview. Named here, not from Timed.List(),
+-- since the row is shown even when that module is off.
+local function TimedFeature(command, name, about)
+    return { key = "timed", name = name, about = about,
+        get = function() return EspiUtils.Timed.Get(command).enabled end,
+        set = function(on) EspiUtils.Timed.SetEnabled(command, on) end }
+end
+
+-- The main page's on/off rows. key: the module's, and its page's unless page says otherwise.
+-- get and set go through the module, so nothing here runs while it is off.
+local FEATURES = {
+    { key = "food", name = "Food Reminder", about = "Well Fed is missing or running out",
+        get = function() return EspiUtils.Food.GetSettings().enabled end,
+        set = function(on) EspiUtils.Food.SetEnabled(on) end },
+    { key = "rebuff", name = "Class Rebuff", about = "Your class buff is missing or running out",
+        get = function() return EspiUtils.Rebuff.GetSettings().enabled end,
+        set = function(on) EspiUtils.Rebuff.SetEnabled(on) end,
+        -- As on its page: no switch for a class without tracked buffs.
+        unused = function()
+            if not EspiUtils.Rebuff.HasBuffs() then return "No buffs are tracked for this class" end
+        end },
+    TimedFeature("posture", "Posture", "Periodic reminder to sit up straight"),
+    TimedFeature("water", "Water", "Periodic reminder to drink water"),
+    TimedFeature("standup", "Stand up", "Periodic reminder to stand up"),
+    { key = "custom", page = "timed", name = "Custom reminders", about = "Your own, each with its own switch" },
+    { key = "bags", name = "Bag Rules", about = "Clean Up button sorts by your groups",
+        get = function() return EspiUtils.Bags.GetSettings().enabled end,
+        set = function(on) EspiUtils.Bags.Set("enabled", on) end },
+    { key = "quests", name = "Quest Tracker", about = "Sorts tracked quests by level",
+        get = function() return EspiUtils.QuestSort.GetSettings().enabled end,
+        set = function(on) EspiUtils.QuestSort.SetEnabled(on) end },
+    { key = "materials", name = "Raw Materials", about = "Breaks recipes down to raw materials",
+        get = function() return EspiUtils.Materials.GetSettings().enabled end,
+        set = function(on) EspiUtils.Materials.SetEnabled(on) end },
+    { key = "mouseover", name = "Mouseover Macros", about = "Makes mouseover macros for your spells" },
+    { key = "bewsh", name = "Boosh", about = "Alert when you level up",
+        get = function() return EspiUtils.Bewsh.GetSettings().enabled end,
+        set = function(on) EspiUtils.Bewsh.Set("enabled", on) end },
+}
+
+local function AddFeatures(panel)
+    for _, feature in ipairs(FEATURES) do
+        local ready = EspiUtils.ready[feature.key]
+        local unused = ready and feature.unused and feature.unused()
+        AddFeatureRow(panel, {
+            name = feature.name,
+            about = unused or feature.about,
+            offText = not ready and EspiUtils.ModuleOffText(feature.key) or nil,
+            get = not unused and feature.get or nil,
+            set = feature.set and function(on)
+                feature.set(on)
+                EspiUtils.RefreshOptions()
+            end,
+            open = function() EspiUtils.OpenOptions(feature.page or feature.key) end,
+        })
+    end
+end
+
 local function BuildMain(panel)
-    AddNote(panel, "Small quality-of-life tools. Pick a page on the left. Everything is also available from chat: /espiutils with no arguments lists the commands.")
-    local names = {}
-    for _, page in ipairs(ordered) do names[#names + 1] = "- " .. page.name end
-    AddNote(panel, "Pages:\n" .. table.concat(names, "\n"))
+    AddNote(panel, "Small quality-of-life tools. Turn features on or off here, or press Open for their settings. Everything is also available from chat: /espiutils with no arguments lists the commands.")
+    AddHeader(panel, "Features")
+    AddFeatures(panel)
     AddHeader(panel, "All reminders")
     local general = EspiUtils.General
     AddChecks(panel, general.GetSettings, general.Set, {
         { "sound", "Play a sound when a reminder appears", "Off by default." },
         { "hideMounted", "Hide while mounted", "Reminders return when you dismount." },
         { "hidePvP", "Hide in battlegrounds and arenas", nil },
-        { "timedHideInstances", "Hide posture, water and stand up reminders in instances", "Well Fed and rebuff reminders are not affected." },
+        { "timedHideInstances", "Hide posture, water, stand up and custom reminders in instances", "Well Fed and rebuff reminders are not affected." },
+        { "clickFix", "Click an alert to fix it", "Left-click a Well Fed alert to eat the food it found, or a rebuff alert to cast the buff on the player it names. Out of combat only. While on, these alerts catch mouse clicks; turn it off to click through them." },
     })
     AddButtons(panel, {
+        { label = function() return "Sound: " .. general.SoundLabel() end, width = 190, tip = "Click to step through the alert sounds. Each one plays as you pick it.",
+          onClick = general.NextSound },
         { label = "Test sound", width = 110, onClick = general.PlaySound },
+    })
+    AddButtons(panel, {
         PreviewButton(EspiUtils.Banner.Test, "Test banner", 110,
             "Queue three sample alerts to see them appear one after another."),
         MOVE_BUTTON,
         { label = "Reset all", width = 110,
-          tip = "Default settings for these options, and the default banner position and size.",
+          tip = "Default settings for these options and the snooze length, and the default banner position and size.",
           onClick = function()
               general.Reset()
               EspiUtils.Banner.ResetPosition()
@@ -167,7 +231,9 @@ local function BuildRebuff(panel)
 end
 
 local function BuildTimed(panel)
-    AddNote(panel, "Periodic reminders that appear for a few seconds. They wait until you are alive and out of combat.")
+    AddNote(panel, "Periodic reminders that appear for a few seconds. They wait until you are alive and out of combat. Right-click one to snooze it.")
+    local general = EspiUtils.General
+    AddNumber(panel, "Snooze on right-click (minutes)", 1, general.MAX_SNOOZE, general.GetSnooze, general.SetSnooze)
     for _, definition in ipairs(EspiUtils.Timed.List()) do
         local command = definition.command
         AddHeader(panel, definition.title)
@@ -183,6 +249,125 @@ local function BuildTimed(panel)
         })
     end
     AddDefaults(panel, EspiUtils.Timed.Reset)
+    AddNote(panel, "Resets the snooze and the three reminders above. Your custom reminders are kept.")
+end
+
+-- One line of the custom reminders: title, text, minutes, enabled, Preview, Clear. id is the row
+-- number and the entry's id. Boxes save when they lose the focus.
+local function AddCustomRow(panel, id)
+    local custom = EspiUtils.CustomReminders
+    local y = panel.y
+    local boxes, check = {}, nil
+
+    -- get() is the box's saved text; save(typed) stores it. limit: in characters, a "|" being one.
+    local function AddBox(x, width, limit, tip, get, save)
+        local box = PlaceEditBox(panel, width, x, y)
+        local filled -- the box's text while the player hasn't changed it
+        function box.Fill()
+            local text = custom.Escape(get())
+            box:SetMaxLetters(limit + #text - #get()) -- an escaped "|" takes two
+            box:SetText(text)
+            box:SetCursorPosition(0)
+            filled = box:GetText()
+        end
+        function box.Commit()
+            local typed = box:GetText()
+            if typed == filled then return end
+            save(custom.Unescape(typed))
+            box.Fill()
+        end
+        box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+        box:SetScript("OnEscapePressed", function(self) self.Fill() self:ClearFocus() end)
+        Tooltip(box, tip)
+        boxes[#boxes + 1] = box
+        return box
+    end
+
+    local function Entry() return custom.Get(id) end
+    -- A box being typed in keeps its text.
+    local function Refresh()
+        for _, box in ipairs(boxes) do
+            if not box:HasFocus() then box.Fill() end
+        end
+        local entry = Entry()
+        check:SetChecked(entry and entry.title ~= "" and entry.enabled or false)
+    end
+    -- Buttons don't take the focus from a box, so they save what is typed first.
+    local function Commit()
+        for _, box in ipairs(boxes) do box.Commit() end
+        Refresh()
+    end
+
+    local number = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    number:SetPoint("TOPLEFT", 16, y - 4)
+    number:SetText(id .. ".")
+    AddBox(38, 125, custom.MAX_TITLE, ("Title, up to %d characters. Empty: the reminder doesn't run."):format(custom.MAX_TITLE),
+        function() return Entry() and Entry().title or "" end,
+        function(typed) custom.SetTitle(id, typed) end)
+    AddBox(175, 180, custom.MAX_TEXT, ("Text under the title, up to %d characters. Optional."):format(custom.MAX_TEXT),
+        function() return Entry() and Entry().text or "" end,
+        function(typed) custom.SetText(id, typed) end)
+    local range = ("Whole number from %d to %d."):format(1, custom.MAX_MINUTES)
+    AddBox(367, 36, 4, "Minutes between reminders. " .. range,
+        function() return tostring(Entry() and Entry().minutes or custom.DEFAULT_MINUTES) end,
+        function(typed)
+            local minutes = tonumber(typed)
+            if minutes and not custom.SetMinutes(id, minutes) then
+                EspiUtils.Print("Minutes: " .. range)
+            end
+        end):SetNumeric(true)
+    for _, box in ipairs(boxes) do box:SetScript("OnEditFocusLost", Commit) end
+
+    check = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+    check:SetPoint("TOPLEFT", 408, y + 5)
+    check:SetScript("OnClick", function(self)
+        local on = self:GetChecked() and true or false
+        Commit()
+        custom.SetEnabled(id, on)
+        Refresh()
+    end)
+    Tooltip(check, "Enabled. Needs a title.")
+
+    local preview = EspiUtils.NewButton(panel, 66, 22, "Preview")
+    preview:SetPoint("TOPLEFT", 444, y)
+    preview:SetScript("OnClick", function()
+        Commit()
+        local entry = Entry()
+        if not entry or entry.title == "" then
+            EspiUtils.Print(("Custom reminder %d needs a title first."):format(id))
+        elseif not custom.Test(id) then
+            EspiUtils.PrintPreviewBlocked()
+        end
+    end)
+    local clear = EspiUtils.NewButton(panel, 54, 22, "Clear")
+    clear:SetPoint("TOPLEFT", 514, y)
+    clear:SetScript("OnClick", function()
+        for _, box in ipairs(boxes) do box:ClearFocus() end
+        custom.Clear(id)
+        Refresh()
+    end)
+    Tooltip(clear, "Delete this reminder.")
+
+    panel.refreshers[#panel.refreshers + 1] = Refresh
+    panel.y = y - 30
+end
+
+local function BuildCustom(panel)
+    AddNote(panel, "Your own reminders, shared by all your characters. They follow the same rules as the ones above, snooze included. A row without a title is saved but doesn't run.")
+    for _, column in ipairs({ { 38, "Title" }, { 175, "Text" }, { 367, "Minutes" }, { 416, "On" } }) do
+        local heading = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+        heading:SetPoint("TOPLEFT", column[1], panel.y)
+        heading:SetText(column[2])
+    end
+    panel.y = panel.y - 18
+    for id = 1, EspiUtils.CustomReminders.MAX do AddCustomRow(panel, id) end
+end
+
+-- Two modules on one page: either can be off without hiding the other.
+local function BuildTimedPage(panel)
+    BuildIfReady(panel, "timed", BuildTimed)
+    AddHeader(panel, "Custom reminders")
+    BuildIfReady(panel, "custom", BuildCustom)
 end
 
 local function BuildQuests(panel)
@@ -211,8 +396,9 @@ local function BuildMaterials(panel)
         { "countBank", "Count bank and reagent bank", "Unticked, only your bags count as owned." },
         { "useIntermediates", "Use intermediates I already have", "Owned intermediates (bolts, powder) reduce the raw totals and show as their own rows." },
         { "expandOthers", "Expand other professions' recipes", "Break down reagents crafted by another profession once you've opened it." },
+        { "tooltip", "Show craft list needs in item tooltips", "Adds a line such as \"Craft list: need 12, have 5\" to materials on your craft list." },
     })
-    AddNote(panel, "/espiutils mats [count] prints the breakdown to chat; mats add [count], list and clear manage the craft list.")
+    AddNote(panel, "/espiutils mats [count] prints the breakdown to chat; mats add [count], list and clear manage the craft list; mats copy opens what you're short of as text to copy.")
     AddDefaults(panel, mats.ResetDefaults)
 end
 
@@ -281,7 +467,7 @@ function EspiUtils.InitializeOptions()
     assert(EspiUtils.OptionsKit, "OptionsKit.lua didn't load")
     NewModulePage("food", "Food Reminder", BuildFood)
     NewModulePage("rebuff", "Class Rebuff", BuildRebuff)
-    NewModulePage("timed", "Timed Reminders", BuildTimed)
+    NewPage("timed", "Timed Reminders", BuildTimedPage)
     NewModulePage("bags", "Bag Rules", EspiUtils.BuildBagsPage)
     NewModulePage("quests", "Quest Tracker", BuildQuests)
     NewModulePage("materials", "Raw Materials", BuildMaterials)

@@ -20,6 +20,8 @@ local function Setup(opts)
     opts = opts or {}
     local t = { shift = false, combat = opts.combat or false }
     t.ui = helpers.FakeUI()
+    helpers.AddCopyWindowStubs(t.ui)
+    _G.UISpecialFrames = {}
     t.timer = helpers.FakeTimer()
 
     local tradeSkill = {
@@ -38,10 +40,11 @@ local function Setup(opts)
         GetBaseProfessionInfo = function() return { professionID = 1 } end,
     }
     t.frame = not opts.noFrame and helpers.FakeProfessionsFrame(t.ui) or nil
+    t.names, t.counts = { [BOLT] = "Bolt", [THREAD] = "Thread" }, { [BOLT] = 0, [THREAD] = 0 }
     local calls = helpers.FakeCrafting({
         timer = t.timer, frame = t.frame, CreateFrame = t.ui.CreateFrame, tradeSkill = tradeSkill,
-        names = { [BOLT] = "Bolt", [THREAD] = "Thread" },
-        counts = { [BOLT] = 0, [THREAD] = 0 },
+        names = t.names,
+        counts = t.counts,
         inCombat = function() return t.combat end,
         shift = function() return t.shift end,
     })
@@ -67,6 +70,12 @@ local function Setup(opts)
         return t.frame and t.ui.Find({ kind = "Frame", parent = t.frame, template = "BackdropTemplate" }) or {}
     end
     t.panel = t.Panels()[1]
+    t.requested = calls.requested
+    -- The shopping list window and its text box, or nil before it is first opened.
+    function t.CopyWindow()
+        local window = t.ui.Find({ kind = "Frame", template = "BasicFrameTemplateWithInset" })[1]
+        return window, t.ui.Find({ kind = "EditBox" })[#t.ui.Find({ kind = "EditBox" })]
+    end
     -- The professions window loads after the addon.
     function t.LoadProfessions()
         t.frame = helpers.FakeProfessionsFrame(t.ui)
@@ -135,7 +144,9 @@ describe("Materials panel", function()
     end)
 
     local function Run(opts)
-        restore = helpers.SaveGlobals(helpers.CRAFTING_GLOBALS)
+        local names = { "UISpecialFrames" }
+        for _, name in ipairs(helpers.CRAFTING_GLOBALS) do names[#names + 1] = name end
+        restore = helpers.SaveGlobals(names)
         return Setup(opts)
     end
 
@@ -154,7 +165,7 @@ describe("Materials panel", function()
             t.Select(1)
             t.SetCreateCount(3)
             t.Click(t.panel.add)
-            assert.same({ { recipeID = 1, count = 3, name = "Bolt Stew" } }, t.list)
+            assert.same({ { recipeID = 1, count = 3, name = "Bolt Stew", profession = 1 } }, t.list)
             assert.equals("3", t.Row(1).box:GetText())
         end)
 
@@ -164,7 +175,7 @@ describe("Materials panel", function()
             t.SetCreateCount(3)
             t.Click(t.panel.add)
             t.Click(t.panel.add)
-            assert.same({ { recipeID = 1, count = 6, name = "Bolt Stew" } }, t.list)
+            assert.same({ { recipeID = 1, count = 6, name = "Bolt Stew", profession = 1 } }, t.list)
             assert.equals("6", t.Row(1).box:GetText())
         end)
     end)
@@ -653,6 +664,142 @@ describe("Materials panel", function()
         end)
     end)
 
+    describe("Copy list", function()
+        local function Listed()
+            return Run({ list = {
+                { recipeID = 1, count = 1, name = "Bolt Stew" },
+                { recipeID = 2, count = 5, name = "Thread Soup" },
+            } })
+        end
+
+        it("opens the shortages in the panel's order, selected", function()
+            local t = Listed()
+            t.Click(t.panel.copy)
+            local window, box = t.CopyWindow()
+            assert.is_true(window:IsShown())
+            assert.equals("5x Thread\n2x Bolt", box:GetText())
+            assert.is_true(box:HasFocus())
+            assert.is_true(box.highlighted > 0)
+            assert.is_true(t.Shows("Ctrl+C to copy"))
+            assert.same({ "EspiUtilsShoppingList" }, _G.UISpecialFrames)
+        end)
+
+        it("covers the selected recipe while the list is empty", function()
+            local t = Run()
+            t.Select(1)
+            t.SetCreateCount(3)
+            t.Click(t.panel.copy)
+            local _, box = t.CopyWindow()
+            assert.equals("6x Bolt", box:GetText())
+        end)
+
+        it("follows the Create box count while open", function()
+            local t = Run()
+            t.Select(1)
+            t.Click(t.panel.copy)
+            local _, box = t.CopyWindow()
+            assert.equals("2x Bolt", box:GetText())
+            t.SetCreateCount(3)
+            t.panel:Fire("OnUpdate", 1)
+            t.timer.Flush()
+            assert.equals("6x Bolt", box:GetText())
+        end)
+
+        it("closes on Escape and opens again in the same window", function()
+            local t = Listed()
+            t.Click(t.panel.copy)
+            local window, box = t.CopyWindow()
+            box:Fire("OnEscapePressed")
+            assert.is_false(window:IsShown())
+            assert.is_false(box:HasFocus())
+            t.Click(t.panel.copy)
+            assert.is_true(window:IsShown())
+            assert.is_true(box:HasFocus())
+            assert.equals(1, #t.ui.Find({ template = "BasicFrameTemplateWithInset" }))
+        end)
+
+        it("is disabled with nothing short or nothing to list", function()
+            local t = Run()
+            assert.is_false(t.panel.copy:IsEnabled())
+            t.counts[BOLT] = 2
+            t.Select(1)
+            assert.is_false(t.panel.copy:IsEnabled())
+            t.SetCreateCount(2)
+            t.panel:Fire("OnUpdate", 1)
+            t.timer.Flush()
+            assert.is_true(t.panel.copy:IsEnabled())
+        end)
+
+        it("commits a typed count first", function()
+            local t = Listed()
+            t.Type(t.Row(1).box, "4")
+            t.Click(t.panel.copy)
+            local _, box = t.CopyWindow()
+            assert.equals("8x Bolt\n5x Thread", box:GetText())
+        end)
+
+        it("shows item ids until the names load, then the names", function()
+            local t = Listed()
+            t.names[BOLT] = nil
+            t.Click(t.panel.copy)
+            local window, box = t.CopyWindow()
+            assert.equals("5x Thread\n2x item:10", box:GetText())
+            assert.is_true(#t.requested > 0)
+            t.names[BOLT] = "Bolt"
+            window:Fire("OnEvent", "GET_ITEM_INFO_RECEIVED")
+            t.timer.Flush()
+            assert.equals("5x Thread\n2x Bolt", box:GetText())
+        end)
+
+        it("leaves the selection alone while the text is unchanged", function()
+            local t = Listed()
+            t.Click(t.panel.copy)
+            local window, box = t.CopyWindow()
+            local selected = box.highlighted
+            window:Fire("OnEvent", "GET_ITEM_INFO_RECEIVED")
+            t.timer.Flush()
+            assert.equals(selected, box.highlighted)
+        end)
+
+        it("follows changes to the craft list", function()
+            local t = Listed()
+            t.Click(t.panel.copy)
+            local _, box = t.CopyWindow()
+            t.Click(t.Row(2).remove)
+            assert.equals("2x Bolt", box:GetText())
+            t.Click(t.panel.clear)
+            assert.equals("", box:GetText())
+            assert.is_true(t.Shows("Nothing is short."))
+        end)
+
+        it("mats copy works with the craft list and no professions window", function()
+            local t = Run({ noFrame = true, list = { { recipeID = 1, count = 2, name = "Bolt Stew" } } })
+            t.Command("copy")
+            local window, box = t.CopyWindow()
+            assert.is_true(window:IsShown())
+            assert.equals("4x Bolt", box:GetText())
+            assert.same({}, t.addon.messages)
+        end)
+
+        it("mats copy says when nothing is short", function()
+            local t = Run({ list = { { recipeID = 1, count = 1, name = "Bolt Stew" } } })
+            t.counts[BOLT] = 2
+            t.Command("copy")
+            assert.same({ "nothing is short for the craft list." }, t.addon.messages)
+            assert.is_nil(t.CopyWindow())
+        end)
+
+        it("mats copy says when there is nothing to list", function()
+            local t = Run()
+            t.Command("copy")
+            t.Select(3)
+            t.Command("copy")
+            assert.same({ "open a profession and select a recipe first.",
+                "no reagents found for the selected recipe." }, t.addon.messages)
+            assert.is_nil(t.CopyWindow())
+        end)
+    end)
+
     describe("chat while a count box has focus", function()
         local function Typing()
             local t = Run({ list = { { recipeID = 1, count = 4, name = "Bolt Stew" } } })
@@ -685,7 +832,7 @@ describe("Materials panel", function()
             t.addon.HandleMaterialsCommand("clear", "")
             t.addon.HandleMaterialsCommand("add", "2")
             t.timer.Flush()
-            assert.same({ { recipeID = 1, count = 2, name = "Bolt Stew" } }, t.list)
+            assert.same({ { recipeID = 1, count = 2, name = "Bolt Stew", profession = 1 } }, t.list)
             assert.equals("2", box:GetText())
         end)
 
@@ -706,7 +853,7 @@ describe("Materials panel", function()
             t.SetCreateCount(2)
             t.Command("add")
             assert.same({ "added 2 x Bolt Stew (now 2)." }, t.addon.messages)
-            assert.same({ { recipeID = 1, count = 2, name = "Bolt Stew" } }, t.list)
+            assert.same({ { recipeID = 1, count = 2, name = "Bolt Stew", profession = 1 } }, t.list)
         end)
 
         it("mats add with a count adds that many more", function()

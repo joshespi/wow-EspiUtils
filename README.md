@@ -1,6 +1,6 @@
 # Espi Utils
 
-Small quality-of-life tools for World of Warcraft (retail 12.x and WoW Forever). Open the settings with `/espiutils options` (Esc > Options > AddOns > Espi Utils), the minimap button, or use the commands below. `/espiutils` with no arguments lists them.
+Small quality-of-life tools for World of Warcraft (retail 12.x and WoW Forever). Open the settings with `/espiutils options` (Esc > Options > AddOns > Espi Utils), the minimap button, or use the commands below. `/espiutils` with no arguments lists them. The main settings page turns each feature on or off and has an **Open** button for its page.
 
 This addon replaces the standalone EspiBagRules and MouseoverMacros addons. A module stays off while its old addon is enabled. To bring your old settings over, log in once with both the old addons and Espi Utils enabled, then disable the old addons and `/reload`: the settings are copied on that load. (WoW only loads an addon's saved settings while that addon is enabled, so disabling the old ones first leaves nothing to copy.) Bag Rules settings are only copied if you haven't changed that module's settings in Espi Utils yet.
 
@@ -20,17 +20,23 @@ Shows a reminder when a buff your class maintains is missing or about to expire:
 
 ### Timed reminders
 
-Posture, water and stand up reminders that show for a few seconds at an interval, once you are alive and out of combat. Click a shown reminder to dismiss it; right-click to dismiss it and delay the next one by 5 minutes. They wait while you are AFK, and all reminders wait during cinematics.
+Posture, water and stand up reminders that show for a few seconds at an interval, once you are alive and out of combat. Click a shown reminder to dismiss it; right-click to dismiss it and delay the next one (by 5 minutes unless you change the snooze, 1 to 60, on the Timed Reminders page). They wait while you are AFK, and all reminders wait during cinematics.
 
 `/espiutils <posture|water|standup> [on | off | status | interval <minutes> | test]`
 
+`/espiutils snooze [minutes]` sets the snooze for all of these, custom reminders included; with no number it says what it is.
+
+Add up to five reminders of your own at the bottom of the Timed Reminders page: a title (up to 30 characters), an optional text (up to 60) and an interval of 1 to 180 minutes. They follow the same rules as the three above. All your characters share them, and the interval counts across characters. A row without a title is saved but doesn't run. "Reset to defaults" leaves them alone.
+
+`/espiutils custom [list | add <minutes> <title> | del <n> | on <n> | off <n> | test <n>]`
+
 ### Reminder options
 
-On the main settings page: play a sound when a reminder appears, hide reminders while mounted, hide them in battlegrounds and arenas, and hide the posture, water and stand up reminders in instances. All are off by default. `/espiutils food test` and `/espiutils rebuff test` preview a reminder for a few seconds; `/espiutils version` prints the version.
+On the main settings page: play a sound when a reminder appears, hide reminders while mounted, hide them in battlegrounds and arenas, and hide the posture, water, stand up and custom reminders in instances. These are off by default. Pick the sound with the Sound button next to "Test sound": raid warning (the default), ready check, alarm clock, map ping or Battle.net toast, leaving out any your client lacks. `/espiutils sound [on | off | next | status]` does the same from chat. Left-click a Well Fed or rebuff alert to eat the food or cast the buff; hover over it to see which. This is on by default, and `/espiutils click [on | off | status]` or the checkbox on the main settings page changes it. `/espiutils food test` and `/espiutils rebuff test` preview a reminder for a few seconds; `/espiutils version` prints the version.
 
 ### Moving and resizing reminders
 
-All alerts (Boosh, posture, water, stand up, Well Fed, rebuff) appear in one banner and queue in order. `/espiutils move` shows the banner: drag it to move it, scroll over it to resize it, and right-click it (or run `/espiutils move` again) to lock. The position and size are saved account-wide, so every character uses the same layout. `/espiutils move reset` puts it back.
+All alerts (Boosh, posture, water, stand up, custom, Well Fed, rebuff) appear in one banner and queue in order. `/espiutils move` shows the banner: drag it to move it, scroll over it to resize it, and right-click it (or run `/espiutils move` again) to lock. The position and size are saved account-wide, so every character uses the same layout. `/espiutils move reset` puts it back.
 
 ### Minimap button
 
@@ -66,9 +72,13 @@ Automatic sorting only reorders the quests you already track; it never adds or r
 
 ### Raw Materials
 
-Adds a panel beside the professions window that breaks the selected recipe down to raw materials for the number in the Create box: Need, Have and Short, plus the crafts in order (for example the bolts a Copper Modulator needs). "Use intermediates I already have" lets owned intermediates reduce the totals. All quality ranks of a reagent are counted together, and leftovers from one batch go toward the next. Recipes are indexed as you open each profession, so open Mining once for Copper Bar to expand to ore. Linked, guild and NPC profession windows are not indexed. `/espiutils mats [count]` prints the breakdown to chat; `on | off | status | panel` control it.
+Adds a panel beside the professions window that breaks the selected recipe down to raw materials for the number in the Create box: Need, Have and Short, plus the crafts in order (for example the bolts a Copper Modulator needs). "Use intermediates I already have" lets owned intermediates reduce the totals. All quality ranks of a reagent are counted together, and leftovers from one batch go toward the next. Recipes are indexed as you open each profession, so open Mining once for Copper Bar to expand to ore. Linked, guild and NPC profession windows are not indexed. `/espiutils mats [count]` prints the breakdown to chat; `on | off | status | panel | tooltip` control it.
 
 To plan several crafts at once, click **Add selected** to put the selected recipe on the craft list at the Create box count (clicking it again adds that many more). Each entry has -, + and a count box (shift-click -/+ for 5) and x to remove it; **Clear** empties the list. While the list has entries, the panel shows one combined breakdown for everything on it, for example five Copper Modulators plus a Bronze Strut, with intermediates you own counted once. `/espiutils mats add [count]`, `list` and `clear` do the same from chat. The list is saved per character.
+
+While the list has entries, the tooltip of each material on it shows a line such as "Craft list: need 12, have 5" (or "have all"), so you can check while looting or shopping. Turn it off on the Raw Materials page or with `/espiutils mats tooltip`.
+
+**Copy list** opens a small window with what you're short of, one line per item (`12x Copper Bar`), already selected: press Ctrl+C to copy it, and Escape to close. It covers what the panel shows, the craft list or the selected recipe. `/espiutils mats copy` does the same from chat.
 
 ### Mouseover Macros
 

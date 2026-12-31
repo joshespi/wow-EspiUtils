@@ -10,7 +10,8 @@ local PLAYER_PROF = 1
 -- opts: recipes (outputItemID -> index entry), top (reagents of recipe 1 as { {id, qty, otherRanks} }),
 -- reagents (recipeID -> reagents as { {id, qty, otherRanks} }, for recipes other than 1),
 -- owned (itemID -> count), names (itemID -> name), settings (overrides for the materials db),
--- yields (recipeID -> { yield, varies } of a listed recipe), profession (what the open profession reports), recipeName (replaces the recipe name source)
+-- yields (recipeID -> { yield, varies } of a listed recipe), profession (what the open profession reports), recipeName (replaces the recipe name source),
+-- closed (true: no profession window is open)
 local function Setup(opts)
     local owned = opts.owned or {}
     local names = opts.names or {}
@@ -29,7 +30,7 @@ local function Setup(opts)
     local src = {
         recipes = opts.recipes or {},
         settings = settings,
-        profession = opts.profession or PLAYER_PROF,
+        profession = not opts.closed and (opts.profession or PLAYER_PROF) or nil,
         reagents = function(id)
             local yield = opts.yields and opts.yields[id] or {}
             return byRecipe[id], yield[1], yield[2]
@@ -249,6 +250,35 @@ describe("Materials Compute", function()
             assert.equals(9, RowOf(t.Compute(1, 1), THREAD).need)
         end)
 
+        for _, open in ipairs({ PLAYER_PROF, OTHER, false }) do
+            it("uses each listed recipe's own profession with window " .. tostring(open), function()
+                local recipes = BoltRecipes()
+                recipes[TOP] = Entry(1, 1, { { id = BOLT, qty = 1 } })
+                recipes[TOP + 1] = Entry(3, 1, { { id = BOLT, qty = 1 } }, { profession = OTHER })
+                local t = Setup({ recipes = recipes, closed = not open, profession = open or nil,
+                    settings = { expandOthers = false }, top = { { BOLT, 2 } }, reagents = { [3] = { { BOLT, 7 } } } })
+                local result = t.ComputeList({ { recipeID = 1, count = 1 }, { recipeID = 3, count = 1 } })
+                assert.equals(3, RowOf(result, THREAD).need) -- recipe 1 crafts its bolts
+                assert.equals(7, RowOf(result, BOLT).need)   -- recipe 3 can't
+            end)
+        end
+
+        it("expands everything for a listed recipe not in the index while no window is open", function()
+            local t = BoltSetup({ closed = true, settings = { expandOthers = false } })
+            assert.equals(9, RowOf(t.Compute(1, 1), THREAD).need)
+        end)
+
+        it("uses the profession saved with a listed recipe that isn't in the index", function()
+            for _, open in ipairs({ PLAYER_PROF, OTHER, false }) do
+                local t = BoltSetup({ closed = not open, profession = open or nil, settings = { expandOthers = false } })
+                local other = t.ComputeList({ { recipeID = 1, count = 1, profession = OTHER } })
+                assert.is_nil(RowOf(other, THREAD))
+                assert.is_not_nil(RowOf(other, BOLT))
+                local own = t.ComputeList({ { recipeID = 1, count = 1, profession = PLAYER_PROF } })
+                assert.equals(9, RowOf(own, THREAD).need)
+            end
+        end)
+
         it("expands recipes with no recorded profession when off", function()
             local t = Setup({
                 recipes = { [BOLT] = Entry(2, 2, { { id = THREAD, qty = 3 } }, { profession = false }) },
@@ -267,6 +297,13 @@ describe("Materials Compute", function()
             local result = t.Compute(1, 1)
             assert.equals(1, #result.raw)
             assert.same({ id = BOLT, need = 5, have = 3, short = 2, name = "item:10" }, result.raw[1])
+        end)
+
+        it("returns the other ranks of each reagent, and none for an item without them", function()
+            local t = Setup({ top = { { THREAD, 1, { 23, 22 } }, { THREAD, 1, { 22 } }, { BOLT, 1 } } })
+            local result = t.Compute(1, 1)
+            assert.same({ [22] = true, [23] = true }, result.ranks[THREAD])
+            assert.is_nil(result.ranks[BOLT])
         end)
 
         it("uses owned intermediates of every rank", function()
@@ -537,6 +574,24 @@ describe("Materials craft list helpers", function()
         end)
     end)
 
+    describe("a saved profession", function()
+        it("is filled in once and never replaced", function()
+            local list = {}
+            core.AddEntry(list, 7, 1, "Bolt")
+            assert.is_nil(list[1].profession)
+            core.AddEntry(list, 7, 1, "Bolt", 5)
+            core.AddEntry(list, 7, 1, "Bolt", 6)
+            assert.equals(5, list[1].profession)
+        end)
+
+        it("survives a reload only as a number", function()
+            local clean = core.SanitizeList({ { recipeID = 1, count = 1, profession = 5 },
+                { recipeID = 2, count = 1, profession = "x" } })
+            assert.equals(5, clean[1].profession)
+            assert.is_nil(clean[2].profession)
+        end)
+    end)
+
     describe("SanitizeList", function()
         it("drops entries that aren't tables or lack a numeric recipeID", function()
             local clean = core.SanitizeList({ "junk", { recipeID = "7" }, { count = 2 }, { recipeID = 8, count = 1 } })
@@ -569,5 +624,29 @@ describe("Materials craft list helpers", function()
             assert.are_not.equal(saved, clean)
             assert.equals(0, saved[1].count)
         end)
+    end)
+end)
+
+describe("ShortageText", function()
+    local core
+
+    before_each(function()
+        local addon = {}
+        assert(loadfile("MaterialsCore.lua"))("EspiUtils", addon)
+        core = addon.MaterialsCore
+    end)
+
+    it("lists each shortage in the breakdown's order, leaving out what is covered", function()
+        assert.equals("12x Copper Bar\n3x item:7", core.ShortageText({ raw = {
+            { name = "Copper Bar", need = 20, have = 8, short = 12 },
+            { name = "item:7", need = 3, have = 0, short = 3 },
+            { name = "Rough Stone", need = 2, have = 5, short = 0 },
+        } }))
+    end)
+
+    it("is nil with nothing short or no breakdown", function()
+        assert.is_nil(core.ShortageText({ raw = { { name = "Rough Stone", short = 0 } } }))
+        assert.is_nil(core.ShortageText({ raw = {} }))
+        assert.is_nil(core.ShortageText(nil))
     end)
 end)

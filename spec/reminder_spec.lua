@@ -55,7 +55,7 @@ describe("Reminder", function()
 
     local DEFAULTS = { enabled = true, hideResting = true, lead = 120 }
 
-    -- A reminder whose evaluate returns w.text, w.icon and w.delay.
+    -- A reminder whose evaluate returns w.text, w.icon, w.delay and w.action.
     local function NewAPI(extra)
         local settings = { enabled = true, hideResting = true, lead = 120 }
         local o = {
@@ -66,7 +66,7 @@ describe("Reminder", function()
             track = function() w.tracks = (w.tracks or 0) + 1 end,
             evaluate = function()
                 w.evaluations = (w.evaluations or 0) + 1
-                return w.text, w.icon, w.delay
+                return w.text, w.icon, w.delay, w.action
             end,
         }
         for k, v in pairs(extra or {}) do o[k] = v end
@@ -83,9 +83,16 @@ describe("Reminder", function()
             addon.InitGeneral(store)
         end)
 
+        local function Defaults(extra)
+            local t = { sound = false, hideMounted = false, hidePvP = false, timedHideInstances = false,
+                clickFix = true, soundChoice = "raidwarning", snooze = 5 }
+            for k, v in pairs(extra or {}) do t[k] = v end
+            return t
+        end
+
         it("replaces saved values that aren't booleans with the default", function()
             assert.equals(store, addon.General.GetSettings())
-            assert.same({ sound = false, hideMounted = false, hidePvP = true, timedHideInstances = false }, store)
+            assert.same(Defaults({ hidePvP = true }), store)
         end)
 
         it("Set saves a boolean, refreshes the banner and ignores unknown keys", function()
@@ -100,8 +107,107 @@ describe("Reminder", function()
         it("Reset restores every default", function()
             addon.General.Set("sound", true)
             addon.General.Reset()
-            assert.same({ sound = false, hideMounted = false, hidePvP = false, timedHideInstances = false }, store)
+            assert.same(Defaults(), store)
             assert.equals(2, refreshes)
+        end)
+
+        it("Set leaves the settings that aren't booleans alone", function()
+            addon.General.Set("soundChoice", true)
+            addon.General.Set("snooze", true)
+            assert.same(Defaults({ hidePvP = true }), store)
+            assert.equals(0, refreshes)
+        end)
+
+        it("replaces a bad saved sound or snooze, and keeps a good one", function()
+            for _, bad in ipairs({ "nope", "", 8959, true, {} }) do
+                local saved = { soundChoice = bad }
+                addon.InitGeneral(saved)
+                assert.equals("raidwarning", saved.soundChoice)
+            end
+            for _, bad in ipairs({ 0, 61, -5, 1.5, "10", false, {}, 0 / 0, math.huge }) do
+                local saved = { snooze = bad }
+                addon.InitGeneral(saved)
+                assert.equals(5, saved.snooze)
+            end
+            for _, good in ipairs({ 1, 60 }) do
+                local saved = { soundChoice = "map_ping", snooze = good }
+                addon.InitGeneral(saved)
+                assert.same(Defaults({ soundChoice = "map_ping", snooze = good }), saved)
+            end
+        end)
+
+        it("SetSnooze takes only a whole number from 1 to 60", function()
+            for _, bad in ipairs({ 0, 61, 2.5, "10" }) do
+                assert.is_false(addon.General.SetSnooze(bad))
+            end
+            assert.is_false(addon.General.SetSnooze(nil))
+            assert.equals(5, addon.General.GetSnooze())
+            assert.is_true(addon.General.SetSnooze(60))
+            assert.equals(60, store.snooze)
+        end)
+
+        describe("sounds", function()
+            local CHOICES = {
+                { "raidwarning", "Raid warning", "RAID_WARNING" },
+                { "readycheck", "Ready check", "READY_CHECK" },
+                { "alarmclock", "Alarm clock", "ALARM_CLOCK_WARNING_3" },
+                { "map_ping", "Map ping", "MAP_PING" },
+                { "bnettoast", "Battle.net toast", "UI_BNET_TOAST" },
+            }
+            local played
+
+            before_each(function()
+                played = {}
+                _G.PlaySound = function(id) played[#played + 1] = id end
+                _G.SOUNDKIT = {}
+                for i, sound in ipairs(CHOICES) do _G.SOUNDKIT[sound[3]] = 100 + i end
+            end)
+
+            it("plays each choice", function()
+                for i, sound in ipairs(CHOICES) do
+                    assert.is_true(addon.General.SetSound(sound[1]))
+                    addon.General.PlaySound()
+                    assert.equals(sound[2], addon.General.SoundLabel())
+                    assert.equals(100 + i, played[i])
+                end
+            end)
+
+            it("steps through them in order, playing each, and wraps", function()
+                for _ = 1, #CHOICES do addon.General.NextSound() end
+                assert.same({ 102, 103, 104, 105, 101 }, played)
+                assert.equals("raidwarning", store.soundChoice)
+            end)
+
+            it("refuses an unknown choice", function()
+                assert.is_false(addon.General.SetSound("nope"))
+                assert.is_false(addon.General.SetSound(nil))
+                assert.equals("raidwarning", store.soundChoice)
+            end)
+
+            it("leaves off a sound the client lacks, but keeps it saved", function()
+                _G.SOUNDKIT.ALARM_CLOCK_WARNING_3 = nil
+                store.soundChoice = "alarmclock"
+                assert.equals("Raid warning", addon.General.SoundLabel())
+                addon.General.PlaySound()
+                assert.same({ 101 }, played)
+                assert.equals("alarmclock", store.soundChoice)
+                assert.is_false(addon.General.SetSound("alarmclock"))
+                addon.General.SetSound("readycheck")
+                addon.General.NextSound()
+                assert.equals("map_ping", store.soundChoice)
+            end)
+
+            it("uses the known IDs without SOUNDKIT", function()
+                _G.SOUNDKIT = nil
+                addon.General.PlaySound()
+                for _ = 1, 3 do addon.General.NextSound() end
+                assert.same({ 8959, 8960, 3175, 8959 }, played)
+            end)
+
+            it("stays quiet without PlaySound", function()
+                _G.PlaySound = nil
+                assert.has_no.errors(addon.General.PlaySound)
+            end)
         end)
     end)
 
@@ -237,6 +343,28 @@ describe("Reminder", function()
             notify("PLAYER_DEAD", false)
             assert.equals(3, w.evaluations)
             assert.equals(8, w.tracks) -- once per event, and once per update
+        end)
+
+        it("pushes a changed action, but not an equal one", function()
+            local function Tick(action)
+                w.action = action
+                api.Update()
+                return #w.pushes
+            end
+            local before = Tick({ type = "spell", spell = "Fort", unit = "party1", guid = "Bob" })
+            assert.same(w.action, w.pushes[before].action)
+            assert.equals(before, Tick({ type = "spell", spell = "Fort", unit = "party1", guid = "Bob" }))
+            assert.equals(before + 1, Tick({ type = "spell", spell = "Fort", unit = "party1", guid = "Eve" }))
+            assert.equals(before + 2, Tick({ type = "item", item = "item:1" }))
+            assert.equals(before + 3, Tick(nil))
+            assert.is_nil(w.pushes[before + 3].action)
+            assert.equals(before + 3, Tick(nil))
+        end)
+
+        it("previews without an action", function()
+            w.action = { type = "item", item = "item:1" }
+            api.Preview()
+            assert.is_nil(w.pushes[#w.pushes].action)
         end)
 
         it("previews for 5 seconds, then replaces the preview with a push", function()

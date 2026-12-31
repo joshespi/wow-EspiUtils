@@ -331,4 +331,27 @@ describe("Food Evaluate", function()
             assert.is_nil(delay)
         end)
     end)
+
+    describe("click action", function()
+        local function Action() return (select(4, options.evaluate())) end
+
+        it("eats the food found, missing or expiring", function()
+            local action = { type = "item", item = "item:12345", label = "eat your food", pause = 12,
+                pausedText = "Food just used. You can click again in a few seconds." }
+            Missing()
+            assert.same(action, Action())
+            Active(30)
+            assert.same(action, Action())
+            _G.C_Item.GetItemNameByID = function(id) return "Bread " .. id end
+            assert.are.equal("eat Bread 12345", Action().label)
+        end)
+
+        it("is absent without an alert", function()
+            Active(LEAD + 100)
+            assert.is_nil(Action())
+            Missing()
+            bagItem = nil
+            assert.is_nil(Action())
+        end)
+    end)
 end)

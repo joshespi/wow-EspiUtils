@@ -7,7 +7,7 @@ local GLOBALS = { "CreateFrame", "C_AddOns", "IsAddOnLoaded", "GetAddOnMetadata"
     "SLASH_ESPIUTILS_BAGS1", "SLASH_ESPIUTILS_BAGS2",
     "SLASH_ESPIUTILS_MO1", "SLASH_ESPIUTILS_MO2" }
 
-local INIT_ORDER = { "general", "banner", "food", "timed", "rebuff", "bags", "quests", "materials",
+local INIT_ORDER = { "general", "banner", "food", "timed", "custom", "rebuff", "bags", "quests", "materials",
     "mouseover", "boosh", "minimap", "options" }
 
 -- The modules that replaced a standalone addon.
@@ -68,6 +68,7 @@ describe("EspiUtils.lua", function()
             Banner = { Init = Init("banner"), ToggleMove = Record("toggleMove"), ResetPosition = Record("bannerReset") },
             InitializeFood = Init("food"),
             InitializeTimedReminders = Init("timed"),
+            InitializeCustomReminders = Init("custom"),
             InitializeRebuff = Init("rebuff"),
             InitBagRules = Init("bags"),
             InitializeQuestSort = Init("quests"),
@@ -79,6 +80,7 @@ describe("EspiUtils.lua", function()
             HandleFoodCommand = Record("food"),
             HandleRebuffCommand = Record("rebuff"),
             HandleTimedReminderCommand = Record("timed"),
+            HandleCustomReminderCommand = Record("custom"),
             HandleBagsCommand = Record("bags"),
             HandleMouseoverCommand = Record("mouseover"),
             HandleQuestSortCommand = Record("quests"),
@@ -168,6 +170,7 @@ describe("EspiUtils.lua", function()
             assert.are.equal(account, Args("banner")[1])
             assert.are.equal(settings.food, Args("food")[1])
             assert.are.equal(settings.timedReminders, Args("timed")[1])
+            assert.are.equal(account.customReminders, Args("custom")[1])
             assert.are.equal(settings.rebuff, Args("rebuff")[1])
             assert.are.equal(account.bags, Args("bags")[1])
             assert.are.equal(settings.questSort, Args("quests")[1])
@@ -189,6 +192,7 @@ describe("EspiUtils.lua", function()
             local expected = {
                 { "food", "EspiUtilsDB", "food" },
                 { "timed", "EspiUtilsDB", "timedReminders" },
+                { "custom", "EspiUtilsAccountDB", "customReminders" },
                 { "rebuff", "EspiUtilsDB", "rebuff" },
                 { "bags", "EspiUtilsAccountDB", "bags" },
                 { "quests", "EspiUtilsDB", "questSort" },
@@ -694,6 +698,7 @@ describe("EspiUtils.lua", function()
         local OFF = {
             food = { "food status", "The food reminder is off: it" .. AGAIN },
             timed = { "water status", "Timed reminders are off: they" .. AGAIN },
+            custom = { "custom list", "Custom reminders are off: they" .. AGAIN },
             rebuff = { "rebuff", "Rebuff reminders are off: they" .. AGAIN },
             quests = { "quests on", "Quest sort is off: it" .. AGAIN },
             materials = { "mats", "Materials are off: they" .. AGAIN },
@@ -755,7 +760,7 @@ describe("EspiUtils.lua", function()
 
     describe("a failing init", function()
         local TITLES = {
-            food = "The food reminder", timed = "Timed reminders", rebuff = "Rebuff reminders", bags = "Bag Rules",
+            food = "The food reminder", timed = "Timed reminders", custom = "Custom reminders", rebuff = "Rebuff reminders", bags = "Bag Rules",
             quests = "Quest sort", materials = "Materials", mouseover = "Mouseover Macros",
             boosh = "Boosh", minimap = "The minimap button", options = "The settings window",
         }
@@ -794,6 +799,7 @@ describe("EspiUtils.lua", function()
             Check("rebuff Test", { "rebuff", "test", "" }, refresh)
             Check("quests Order High", { "quests", "order", "High" }, refresh)
             Check("quest sort", { "quests", "sort", "" }, refresh)
+            Check("custom Add 30 Feed the Cat", { "custom", "add", "30 Feed the Cat" }, refresh)
             Check("mats add 5", { "materials", "add", "5" }, refresh)
             Check("materials", { "materials", "", "" }, refresh)
             Check("boosh Guild On", { "boosh", "guild", "On" }, refresh)
@@ -829,6 +835,7 @@ describe("EspiUtils.lua", function()
 
         it("opens a module's settings page without running its command", function()
             local pages = { food = "food", rebuff = "rebuff", posture = "timed", water = "timed", standup = "timed",
+                custom = "timed",
                 bags = "bags", bag = "bags", quests = "quests", quest = "quests", mats = "materials",
                 materials = "materials", mouseover = "mouseover",
                 mo = "mouseover", boosh = "bewsh", bewsh = "bewsh" }
@@ -844,6 +851,50 @@ describe("EspiUtils.lua", function()
             Check("minimap show", { "minimapShown", true }, refresh)
             Check("minimap hide", { "minimapShown", false }, refresh)
             Check("minimap reset", { "minimapReset" }, refresh)
+        end)
+
+        it("turns the sound on and off, steps it and sets the snooze", function()
+            local general = { sound = false, snooze = 5 }
+            addon.General = {
+                MAX_SNOOZE = 60,
+                GetSettings = function() return general end,
+                Set = function(key, value) general[key] = value end,
+                SoundLabel = function() return "Map ping" end,
+                NextSound = Record("nextSound"),
+                GetSnooze = function() return general.snooze end,
+                SetSnooze = function(n)
+                    if not n or n < 1 or n > 60 then return false end
+                    general.snooze = n
+                    return true
+                end,
+            }
+            local function Printed(message)
+                local made, printed = Slash("ESPIUTILS", message)
+                return printed[1], made
+            end
+            assert.are.equal("Click an alert to fix it: on.", (Printed("click on")))
+            assert.are.equal("Click an alert to fix it: off.", (Printed("click off")))
+            assert.are.equal("Click an alert to fix it: off.", (Printed("click")))
+            assert.are.equal("Use /espiutils click [on | off | status].", (Printed("click loud")))
+            assert.are.equal("Alert sound: off (Map ping).", (Printed("sound")))
+            assert.are.equal("Alert sound: on (Map ping).", (Printed("Sound ON")))
+            assert.are.equal("Alert sound: off (Map ping).", (Printed("sound off")))
+            local _, made = Printed("sound next")
+            assert.are.same({ { "nextSound" }, { "refresh" } }, made)
+            assert.are.equal("Use /espiutils sound [on | off | next | status].", (Printed("sound loud")))
+            assert.are.equal("Right-click snoozes posture, water and stand up for 5 min.", (Printed("snooze")))
+            assert.are.equal("Right-click snoozes posture, water and stand up for 15 min.", (Printed("snooze 15")))
+            for _, bad in ipairs({ "snooze 61", "snooze soon" }) do
+                assert.are.equal("Enter a whole number from 1 to 60 minutes.", (Printed(bad)))
+            end
+            assert.are.equal(15, general.snooze)
+            -- The line about custom reminders is only true while that module runs.
+            local custom = "Your custom reminders use the same snooze."
+            for _, ready in ipairs({ true, false }) do
+                addon.ready.custom = ready
+                local _, printed = Slash("ESPIUTILS", "snooze")
+                assert.are.equal(ready and custom or nil, printed[2])
+            end
         end)
 
         it("prints the version", function()
