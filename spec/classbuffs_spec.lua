@@ -9,6 +9,7 @@ local GLOBALS = {
     "GetTime", "IsPlayerSpell", "IsSpellKnown", "IsInRaid", "IsInGroup", "GetNumGroupMembers",
     "UnitExists", "UnitIsUnit", "UnitIsConnected", "UnitIsDeadOrGhost", "UnitIsVisible",
     "UnitInRange", "UnitPowerType", "UnitPowerMax", "C_SpellBook", "UnitName", "IsPlayerInWorld", "UnitGUID",
+    "SPELL_FAILED_AURA_BOUNCED",
 }
 
 local SECRET = {} -- what the fake client treats as a secret value
@@ -16,7 +17,7 @@ local SECRET = {} -- what the fake client treats as a secret value
 local SPELLS = {
     [1243] = "Power Word: Fortitude", [21562] = "Prayer of Fortitude", [588] = "Inner Fire",
     [1459] = "Arcane Intellect", [23028] = "Arcane Brilliance", [168] = "Frost Armor",
-    [6673] = "Battle Shout",
+    [467] = "Thorns", [6673] = "Battle Shout",
     [19740] = "Blessing of Might", [19742] = "Blessing of Wisdom",
 }
 
@@ -67,7 +68,7 @@ describe("ClassBuffs", function()
         _G.UnitInRange = function(u) return w.units[u].inRange, w.units[u].checkedRange end
         _G.UnitPowerType = function(u) return w.units[u].power end
         _G.UnitPowerMax = nil
-        _G.UnitName = function(u) return w.units[u].name end
+        _G.UnitName = function(u) return w.units[u].name, w.units[u].realm end
         _G.IsPlayerInWorld = function() return false end
         _G.C_Spell = {
             GetSpellName = function(id) return SPELLS[id] end,
@@ -340,6 +341,122 @@ describe("ClassBuffs", function()
         end)
     end)
 
+    describe("a buff the game refuses for a stronger one", function()
+        local BOUNCED = "A more powerful spell is already active"
+
+        before_each(function()
+            Load({ class = "MAGE", party = { "Bob", "Cleric" } })
+            _G.SPELL_FAILED_AURA_BOUNCED = BOUNCED
+            _G.UnitGUID = function(u) return "guid-" .. w.units[u].name end
+            Give("player", "Arcane Intellect")
+            Give("player", "Frost Armor")
+            Give("party2", "Arcane Intellect")
+        end)
+
+        local function Cast(target, id) Fire("UNIT_SPELLCAST_SENT", "player", target, "cast", id or 1459) end
+        local function Refuse(message) Fire("UI_ERROR_MESSAGE", 1, message or BOUNCED) end
+
+        it("is not reported on that player for 10 minutes", function()
+            assert.equals("Arcane Intellect missing on Bob", (Evaluate()))
+            Cast("Bob")
+            local before = w.updates
+            Refuse()
+            timer.Flush()
+            assert.is_true(w.updates > before)
+            assert.is_nil((Evaluate()))
+            w.now = w.now + 601
+            assert.equals("Arcane Intellect missing on Bob", (Evaluate()))
+        end)
+
+        it("is still reported on others", function()
+            Cast("Bob")
+            Refuse()
+            w.units.party2.auras = {}
+            Aura("party2")
+            assert.equals("Arcane Intellect missing on Cleric", (Evaluate()))
+        end)
+
+        it("ignores other errors, other spells, late errors and strangers", function()
+            Cast("Bob")
+            Refuse("Out of range")
+            w.now = w.now + 5
+            Refuse()
+            Cast("Bob")
+            Cast("Bob", 133)
+            Refuse()
+            Cast("Stranger")
+            Refuse()
+            assert.equals("Arcane Intellect missing on Bob", (Evaluate()))
+        end)
+
+        it("is not reported as expiring either", function()
+            Give("party1", "Arcane Intellect", 60)
+            assert.truthy((Evaluate()):find("expires", 1, true))
+            Cast("Bob")
+            Refuse()
+            assert.is_nil((Evaluate()))
+        end)
+
+        it("is checked again when the 10 minutes end", function()
+            Load({ class = "MAGE" })
+            Give("player", "Frost Armor")
+            Cast("Me")
+            Refuse()
+            local text, _, delay = Evaluate()
+            assert.is_nil(text)
+            assert.equals(600, delay)
+        end)
+
+        it("tells members with the same name apart by realm", function()
+            w.units.party1.realm = "Other"
+            w.units.party2.name = "Bob"
+            _G.UnitGUID = function(u) return "guid-" .. u end
+            Cast("Bob") -- could be either
+            Refuse()
+            assert.equals("Arcane Intellect missing on Bob", (Evaluate()))
+            Cast("Bob-Other")
+            Refuse()
+            assert.is_nil((Evaluate()))
+        end)
+
+        it("counts a self buff only when it was cast on yourself", function()
+            Load({ class = "DRUID", party = { "Tank" } })
+            Cast("Tank", 467)
+            Refuse()
+            Cast("Stranger", 467)
+            Refuse()
+            assert.equals("Thorns missing", (Evaluate()))
+            Cast(nil, 467) -- the client may give no target name
+            Refuse()
+            assert.is_nil((Evaluate()))
+        end)
+
+        it("is still reported when the client lacks GUIDs or the error text", function()
+            _G.UnitGUID = nil
+            Cast("Bob")
+            Refuse()
+            _G.UnitGUID = function() return SECRET end
+            Cast("Bob")
+            Refuse()
+            _G.UnitGUID = function(u) return "guid-" .. u end
+            _G.SPELL_FAILED_AURA_BOUNCED = nil
+            Cast("Bob")
+            Refuse()
+            Fire("UI_ERROR_MESSAGE", 1, nil)
+            assert.equals("Arcane Intellect missing on Bob", (Evaluate()))
+        end)
+
+        it("copes with secret values", function()
+            Cast(SECRET)
+            Refuse()
+            Cast("Bob", SECRET)
+            Refuse()
+            Cast("Bob")
+            Refuse(SECRET)
+            assert.equals("Arcane Intellect missing on Bob", (Evaluate()))
+        end)
+    end)
+
     describe("Paladin blessings", function()
         before_each(function() Load({ class = "PALADIN", party = { "Bob" } }) end)
 
@@ -464,13 +581,14 @@ describe("ClassBuffs", function()
             Load({ class = "PRIEST" })
             -- The three aura registrations are the player and party unit frames.
             assert.same({ "UNIT_AURA", "UNIT_AURA", "UNIT_AURA", "GROUP_ROSTER_UPDATE", "SPELLS_CHANGED",
-                "ADDON_RESTRICTION_STATE_CHANGED", "PLAYER_UPDATE_RESTING" }, events.registered)
+                "ADDON_RESTRICTION_STATE_CHANGED", "PLAYER_UPDATE_RESTING",
+                "UNIT_SPELLCAST_SENT", "UI_ERROR_MESSAGE" }, events.registered)
         end)
 
         it("still starts on a client that raises an error for an unknown event", function()
             Load({ class = "PRIEST", unknown = "ADDON_RESTRICTION_STATE_CHANGED" })
             assert.same({ "UNIT_AURA", "UNIT_AURA", "UNIT_AURA", "GROUP_ROSTER_UPDATE", "SPELLS_CHANGED",
-                "PLAYER_UPDATE_RESTING" }, events.registered)
+                "PLAYER_UPDATE_RESTING", "UNIT_SPELLCAST_SENT", "UI_ERROR_MESSAGE" }, events.registered)
             Fire("SPELLS_CHANGED")
             timer.Flush()
             assert.equals(1, w.updates)

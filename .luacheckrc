@@ -25,7 +25,7 @@ read_globals = {
     "ContainerFrameSettingsManager", "GameTooltip", "ItemLocation", "Minimap", "SettingsPanel", "TooltipDataProcessor",
     "ProfessionsFrame", "UIParent", "UISpecialFrames", "ITEM_CONJURED",
     "LE_PARTY_CATEGORY_HOME", "LE_PARTY_CATEGORY_INSTANCE",
-    "RETRIEVING_ITEM_INFO", "NUM_BAG_FRAMES", "NUM_TOTAL_BAG_FRAMES", "SOUNDKIT",
+    "RETRIEVING_ITEM_INFO", "SPELL_FAILED_AURA_BOUNCED", "NUM_BAG_FRAMES", "NUM_TOTAL_BAG_FRAMES", "SOUNDKIT",
 }
 globals = {
     "EspiUtilsDB", "EspiUtilsAccountDB", "EspiBagRulesDB", "MouseoverMacrosDB",

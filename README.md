@@ -14,7 +14,7 @@ Shows a reminder when Well Fed is missing or about to expire. It stays quiet whe
 
 ### Class rebuff reminder
 
-Shows a reminder when a buff your class maintains is missing or about to expire: Priest Fortitude and Inner Fire, Mage Arcane Intellect and armors, Druid Mark of the Wild and Thorns, Warrior Battle Shout. Group buffs are checked on you and on group members who are nearby. For Paladins it only warns when a blessing you cast is running low. Hidden in combat, while dead, and (by default) in rested areas.
+Shows a reminder when a buff your class maintains is missing or about to expire: Priest Fortitude and Inner Fire, Mage Arcane Intellect and armors, Druid Mark of the Wild and Thorns, Warrior Battle Shout. Group buffs are checked on you and on group members who are nearby. For Paladins it only warns when a blessing you cast is running low. If the game refuses your buff because a stronger one is active (a Scroll of Intellect, for example), that buff isn't reported on that player for 10 minutes. Hidden in combat, while dead, and (by default) in rested areas.
 
 `/espiutils rebuff [on | off | status | lead <seconds> | test]`
 

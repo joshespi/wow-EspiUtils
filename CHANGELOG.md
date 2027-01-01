@@ -1,5 +1,9 @@
 ﻿# Changelog
 
+## 1.23.1
+
+- When the game refuses a rebuff with "A more powerful spell is already active" (a Scroll of Intellect over a low rank of Arcane Intellect, for example), the alert goes away and that buff isn't reported on that player for 10 minutes.
+
 ## 1.23.0
 
 - The main settings page now shows every feature with its on/off checkbox, what it does and an **Open** button for its page. A feature that failed to start is greyed out; hover over it to see why.

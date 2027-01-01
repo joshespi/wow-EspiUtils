@@ -5,6 +5,8 @@ local _, EspiUtils = ...
 
 local MAX_LEAD = 600
 local GROUP_RECHECK = 3 -- seconds until the group is checked again for members coming and going
+local BLOCK_TIME = 600 -- seconds a buff the game refused on someone stays unreported there
+local BOUNCE_WINDOW = 2 -- seconds after a cast in which a refusal is taken to be about it
 local DEFAULTS = { enabled = true, hideResting = true, lead = 120 }
 
 -- Each entry is one buff; ids lists the spells that all count as it (the base
@@ -56,7 +58,7 @@ local trackedIds = {} -- spell IDs of this class's buffs
 -- seen[unit]: the auraInstanceIDs found there, so a removal event can be matched.
 -- version[unit][entry]: the name of the spell found there.
 local cache, seen, version = {}, {}, {}
-local trackedNames -- set of every entry's names; nil until built
+local trackedNames -- trackedNames[name]: the entry that name belongs to; nil until built
 
 local function ForgetAuras(unit)
     if unit then
@@ -209,7 +211,7 @@ local function TrackedNames()
     if not trackedNames then
         trackedNames = {}
         for _, entry in ipairs(buffs) do
-            for _, name in ipairs(EntryNames(entry)) do trackedNames[name] = true end
+            for _, name in ipairs(EntryNames(entry)) do trackedNames[name] = entry end
         end
     end
     return trackedNames
@@ -268,6 +270,79 @@ local function AuraEventMatters(unit, info)
     return SeenAny(seen[unit], info.updatedAuraInstanceIDs) or SeenAny(seen[unit], info.removedAuraInstanceIDs)
 end
 
+-- Refused casts ---------------------------------------------------------------------
+
+-- A stronger buff of another name (a Scroll of Intellect over a low rank of Arcane Intellect)
+-- makes the game refuse ours: "A more powerful spell is already active". No API tells beforehand,
+-- so the refusal itself silences that buff on that player for BLOCK_TIME.
+-- entry.blocked[guid]: when entry may be reported on that player again.
+local sent -- the last spell sent, when it was a tracked buff on you or a group member: { entry, guid, time }
+
+-- The unit's GUID; nil when it is missing or hidden.
+local function UnitKey(unit)
+    local guid = UnitGUID and UnitGUID(unit)
+    if IsSecret(guid) then return nil end
+    return guid
+end
+
+-- Seconds until entry may be reported on unit again; nil when it isn't blocked.
+local function BlockedFor(unit, entry)
+    local guid = entry.blocked and UnitKey(unit)
+    local untilTime = guid and entry.blocked[guid]
+    if untilTime and untilTime > GetTime() then return untilTime - GetTime() end
+end
+
+-- The group unit a cast's target name ("Bob" or "Bob-Realm") stands for; nil when a bare name
+-- fits members from different realms.
+local function UnitByName(target)
+    local found, ambiguous
+    for _, unit in ipairs(groupUnits) do
+        local name, realm = UnitName(unit)
+        if name and not IsSecret(name) and not IsSecret(realm) then
+            if realm and target == name .. "-" .. realm then return unit end
+            if target == name then
+                ambiguous = found ~= nil
+                found = found or unit
+            end
+        end
+    end
+    if not ambiguous then return found end
+end
+
+local function OnSpellSent(target, spellID)
+    sent = nil
+    if IsSecret(target) or IsSecret(spellID) or not spellID then return end
+    local spell = C_Spell.GetSpellName(spellID)
+    if not spell or IsSecret(spell) then return end
+    local entry = TrackedNames()[spell]
+    if not entry then return end
+    local unit
+    if target and target ~= "" then
+        unit = UnitByName(target) -- also for self buffs: Thorns may be cast on the tank
+    elseif entry.target == "self" then
+        unit = "player" -- a self buff's cast may come without a target name
+    end
+    local guid = unit and UnitKey(unit)
+    if guid then sent = { entry = entry, guid = guid, time = GetTime() } end
+end
+
+-- Returns whether the error was the game refusing the tracked buff just cast.
+local function OnErrorMessage(message)
+    if not sent or IsSecret(message) or not message or message ~= SPELL_FAILED_AURA_BOUNCED then return false end
+    local cast = sent
+    sent = nil
+    if GetTime() - cast.time > BOUNCE_WINDOW then return false end
+    local entry = cast.entry
+    entry.blocked = entry.blocked or {}
+    entry.blocked[cast.guid] = GetTime() + BLOCK_TIME
+    return true
+end
+
+-- The shorter of two waits; current may be nil.
+local function Sooner(current, wait)
+    return math.min(current or wait, wait)
+end
+
 -- Returns state, entry, unit, remaining, nextCheck. state is "missing" for a buff that has
 -- gone or "expiring" for the one with the least time left (remaining) within lead; entry
 -- is that buff and unit the one it is on or missing from. nextCheck is how long until the
@@ -295,11 +370,13 @@ local function GetRebuffState(lead)
             for _, unit in ipairs(units) do
                 local expiration, secret = EntryExpiration(unit, entry, names)
                 if secret then return end
-                if expiration then
+                local blockedFor = BlockedFor(unit, entry)
+                if blockedFor then
+                    nextCheck = Sooner(nextCheck, blockedFor)
+                elseif expiration then
                     local remaining = expiration > 0 and expiration - GetTime() or 0
                     if remaining > lead then
-                        local wait = remaining - lead
-                        if not nextCheck or wait < nextCheck then nextCheck = wait end
+                        nextCheck = Sooner(nextCheck, remaining - lead)
                     elseif remaining > 0 and (not bestRemaining or remaining < bestRemaining) then
                         bestRemaining, bestEntry, bestUnit = remaining, entry, unit
                     end
@@ -309,7 +386,7 @@ local function GetRebuffState(lead)
             end
         end
     end
-    if recheck then nextCheck = math.min(nextCheck or recheck, recheck) end
+    if recheck then nextCheck = Sooner(nextCheck, recheck) end
     if bestEntry then return "expiring", bestEntry, bestUnit, bestRemaining, nextCheck end
     return nil, nil, nil, nil, nextCheck
 end
@@ -383,8 +460,8 @@ local function CastAction(entry, unit)
     if unit == "player" then
         return { type = "spell", spell = spell, unit = unit, label = "cast " .. spell .. " on yourself" }
     end
-    local guid = UnitGUID and UnitGUID(unit)
-    if IsSecret(guid) or not guid then return nil end
+    local guid = UnitKey(unit)
+    if not guid then return nil end
     local whom = OnWhom(unit)
     return { type = "spell", spell = spell, unit = unit, guid = guid,
         label = "cast " .. spell .. (whom ~= "" and whom or " on a group member") }
@@ -489,12 +566,12 @@ function EspiUtils.InitializeRebuff(store)
     TrackSpells()
     WatchSpellData()
     EspiUtils.Rebuff.Start(events, { "GROUP_ROSTER_UPDATE", "SPELLS_CHANGED",
-        "ADDON_RESTRICTION_STATE_CHANGED", "PLAYER_UPDATE_RESTING" })
+        "ADDON_RESTRICTION_STATE_CHANGED", "PLAYER_UPDATE_RESTING", "UNIT_SPELLCAST_SENT", "UI_ERROR_MESSAGE" })
 end
 
-events:SetScript("OnEvent", function(self, event, unit, info)
+events:SetScript("OnEvent", function(self, event, arg1, arg2, _, arg4)
     if event == "UNIT_AURA" then
-        OnAura(self, event, unit, info)
+        OnAura(self, event, arg1, arg2)
     elseif event == "GROUP_ROSTER_UPDATE" then
         rosterDirty = true
         Schedule()
@@ -503,8 +580,7 @@ events:SetScript("OnEvent", function(self, event, unit, info)
         WatchSpellData()
         Schedule()
     elseif event == "SPELL_DATA_LOAD_RESULT" then
-        -- unit is the spell ID here
-        if trackedIds[unit] then
+        if trackedIds[arg1] then -- the spell ID
             ForgetNames()
             WatchSpellData()
             Schedule()
@@ -514,5 +590,9 @@ events:SetScript("OnEvent", function(self, event, unit, info)
         EspiUtils.Rebuff.OnRestrictionChanged()
     elseif event == "PLAYER_UPDATE_RESTING" then
         UpdateReminder()
+    elseif event == "UNIT_SPELLCAST_SENT" then
+        if arg1 == "player" then OnSpellSent(arg2, arg4) end -- unit, target name, cast GUID, spell ID
+    elseif event == "UI_ERROR_MESSAGE" then
+        if OnErrorMessage(arg2) then Schedule() end -- error type, message
     end
 end)

@@ -3,7 +3,7 @@
 ## Notes: Well Fed and class rebuff reminders you can click to fix, posture, hydration and custom reminders, custom bag sorting, quest tracker sorting, a profession raw materials breakdown with a craft list, mouseover macros, and a "boosh" level-up notification. /espiutils options
 ## Author: Espi
 ## X-Website: https://discord.gg/6QXzmaSjW
-## Version: 1.23.0
+## Version: 1.23.1
 ## Category: Utility
 ## IconTexture: Interface\Icons\INV_Misc_Bag_08
 ## X-Curse-Project-ID: 1819610
