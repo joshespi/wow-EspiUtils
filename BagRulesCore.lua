@@ -44,6 +44,7 @@ local TOOL_IDS = {
     [5956] = true,  -- Blacksmith Hammer
     [7005] = true,  -- Skinning Knife
     [6219] = true,  -- Arclight Spanner
+    [10498] = true, -- Gyromatic Micro-Adjustor
     [5060] = true,  -- Thieves' Tools
     [6218] = true, [6339] = true, [11130] = true, [11145] = true, [16207] = true, -- Runed Copper..Arcanite Rod
     [20815] = true, -- Jeweler's Kit

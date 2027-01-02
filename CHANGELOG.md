@@ -1,5 +1,10 @@
 ﻿# Changelog
 
+## 1.25.0
+
+- Boosh: WoW Forever silently blocks addons from posting to guild chat while it is linked to Discord. When that happens on level up, a second alert offers to post it: click it, then press Enter. "Story to guild" opens the chat box with the story filled in.
+- Bag Rules sorts the Gyromatic Micro-Adjustor, the engineering screwdriver, with the other tools.
+
 ## 1.24.0
 
 - The rebuff reminder recognizes Battle Shout at every rank. Training rank 2 or higher replaces rank 1, the only one it looked for, so warriors stopped getting the alert.

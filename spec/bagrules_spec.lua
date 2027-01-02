@@ -181,6 +181,16 @@ describe("bag sort", function()
             assert.are.equal("- - - - 360x5 370 351 350", bags:Show(1))
         end)
 
+        it("keeps the engineer's screwdriver with the other tools", function()
+            Setup({
+                slots = { [0] = 4 },
+                defs = { [10498] = { name = "Gyromatic Micro-Adjustor" } },
+                fill = { [0] = { APPLE, 10498, PICK } },
+            })
+            Sort()
+            assert.are.equal("2901 10498 330 -", bags:Show(0))
+        end)
+
         it("leaves sorted bags alone", function()
             Setup({ slots = { [0] = 4 }, fill = { [0] = { APPLE, BREAD, false, RAG } } })
             Sort()

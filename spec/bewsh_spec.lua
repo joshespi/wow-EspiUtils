@@ -12,12 +12,19 @@ describe("Bewsh chat", function()
     local sent, locked, guild, home, raid, instance, failOn
     -- Banner calls, and whether it allows a preview.
     local pushed, previewed, previewable
+    -- The clock, and the text the chat box was opened with.
+    local now, opened
+    -- Banner keys dismissed, and functions waiting for the next frame.
+    local dismissed, nextFrame
+    -- Runs inside each send, when set.
+    local onSend
 
     local function Fire(...) events.Fire(...) end
 
     before_each(function()
         restore = helpers.SaveGlobals({ "CreateFrame", "C_ChatInfo", "SendChatMessage", "IsInGroup",
-            "IsInRaid", "IsInGuild", "UnitLevel", "LE_PARTY_CATEGORY_HOME", "LE_PARTY_CATEGORY_INSTANCE" })
+            "IsInRaid", "IsInGuild", "UnitLevel", "LE_PARTY_CATEGORY_HOME", "LE_PARTY_CATEGORY_INSTANCE",
+            "GetTime", "ChatFrameUtil", "ChatFrame_OpenChat", "C_Timer" })
         events, sent = helpers.FakeEvents(), {}
         locked, guild, home, raid, instance, failOn = false, true, true, false, false, nil
         _G.CreateFrame = events.CreateFrame
@@ -27,6 +34,7 @@ describe("Bewsh chat", function()
             SendChatMessage = function(message, channel)
                 if channel == failOn then error("blocked") end
                 sent[#sent + 1] = channel .. ": " .. message
+                if onSend then onSend() end
             end,
         }
         _G.IsInGroup = function(category)
@@ -36,6 +44,11 @@ describe("Bewsh chat", function()
         _G.IsInRaid = function() return raid end
         _G.IsInGuild = function() return guild end
         _G.UnitLevel = function() return 41 end
+        now, opened, dismissed, nextFrame, onSend = 100, {}, {}, {}, nil
+        _G.C_Timer = { After = function(_, fn) nextFrame[#nextFrame + 1] = fn end }
+        _G.GetTime = function() return now end
+        _G.ChatFrameUtil = { OpenChat = function(text) opened[#opened + 1] = text end }
+        _G.ChatFrame_OpenChat = nil
         pushed, previewed, previewable = {}, {}, true
         addon = helpers.FakeAddon({ Banner = {
             Push = function(alert) pushed[#pushed + 1] = alert end,
@@ -43,7 +56,7 @@ describe("Bewsh chat", function()
                 previewed[#previewed + 1] = alert
                 return previewable
             end,
-            Dismiss = function() end,
+            Dismiss = function(key) dismissed[key] = true end,
         } })
         assert(loadfile("Bewsh.lua"))("EspiUtils", addon)
         boosh = addon.Bewsh
@@ -201,6 +214,98 @@ describe("Bewsh chat", function()
             boosh.Set("party", true)
             Unlock()
             assert.same({}, sent)
+        end)
+    end)
+
+    describe("when the game blocks the guild post", function()
+        local function Blocked(name) Fire("ADDON_ACTION_BLOCKED", name or "EspiUtils", "UNKNOWN()") end
+
+        it("offers an alert whose click fills in the chat box", function()
+            Start(true, true)
+            Fire("PLAYER_LEVEL_UP", 42)
+            Blocked()
+            assert.equal(2, #pushed)
+            assert.equal("bewshguild", pushed[2].key)
+            assert.same({}, opened)
+            pushed[2].onLeftClick()
+            assert.same({ "/g boosh (42)" }, opened)
+        end)
+
+        it("offers it for a post that waited for combat to end", function()
+            Start(true, false)
+            locked = true
+            Fire("PLAYER_LEVEL_UP", 42)
+            locked = false
+            Fire("PLAYER_REGEN_ENABLED")
+            Blocked()
+            assert.equal("bewshguild", pushed[2].key)
+        end)
+
+        it("ignores other addons, late blocks and levels without a guild post", function()
+            Start(true, true)
+            Fire("PLAYER_LEVEL_UP", 42)
+            Blocked("OtherAddon")
+            now = now + 3
+            Blocked()
+            boosh.Set("guild", false)
+            Fire("PLAYER_LEVEL_UP", 43)
+            Blocked()
+            assert.equal(2, #pushed) -- the two level-up alerts
+        end)
+
+        it("opens the chat box once with the whole story", function()
+            Start(false, false)
+            boosh.TellStory("guild")
+            Blocked()
+            Blocked()
+            assert.same({}, opened) -- the command's own Enter would still close it
+            for _, fn in ipairs(nextFrame) do fn() end
+            assert.same({ "/g " .. boosh.Story }, opened)
+            assert.same({}, pushed)
+        end)
+
+        it("keeps the offer through a long fight", function()
+            Start(true, false)
+            Fire("PLAYER_LEVEL_UP", 42)
+            Blocked()
+            assert.is_true(pushed[2].hold)
+        end)
+
+        it("catches a block that arrives during the send", function()
+            Start(true, false)
+            onSend = Blocked
+            Fire("PLAYER_LEVEL_UP", 42)
+            assert.equal("bewshguild", pushed[2].key)
+        end)
+
+        for _, option in ipairs({ "guild", "enabled" }) do
+            it("takes the offer back when " .. option .. " is turned off", function()
+                Start(true, false)
+                Fire("PLAYER_LEVEL_UP", 42)
+                boosh.Set(option, false)
+                assert.is_true(dismissed.bewshguild)
+                Blocked()
+                assert.equal(1, #pushed) -- only the level-up alert
+            end)
+        end
+
+        it("falls back to the older chat box function", function()
+            Start(true, false)
+            _G.ChatFrameUtil = nil
+            _G.ChatFrame_OpenChat = function(text) opened[#opened + 1] = text end
+            Fire("PLAYER_LEVEL_UP", 42)
+            Blocked()
+            pushed[2].onLeftClick()
+            assert.same({ "/g boosh (42)" }, opened)
+        end)
+
+        it("prints the line to type on a client that can't open the chat box", function()
+            Start(true, false)
+            _G.ChatFrameUtil = nil
+            Fire("PLAYER_LEVEL_UP", 42)
+            Blocked()
+            pushed[2].onLeftClick()
+            assert.same({ "the game blocked the guild post. To post it yourself, type: /g boosh (42)" }, addon.messages)
         end)
     end)
 

@@ -18,7 +18,7 @@ read_globals = {
     "IsInRaid", "IsInGroup", "IsInGuild", "SendChatMessage", "GetNumGroupMembers", "UnitExists", "UnitGUID", "UnitIsConnected",
     "UnitIsVisible", "UnitInRange", "UnitIsUnit", "UnitPowerMax", "UnitPowerType", "date", "debugprofilestop", "geterrorhandler",
     "UnitLevel", "UnitIsAFK", "UnitOnTaxi","IsMounted", "IsInInstance", "GetAddOnMetadata",
-    "ChatEdit_InsertLink", "hooksecurefunc", "issecretvalue", "strtrim", "wipe",
+    "ChatEdit_InsertLink", "ChatFrame_OpenChat", "hooksecurefunc", "issecretvalue", "strtrim", "wipe",
     "ContainerFrame_GetContainerNumSlots",
     -- frames, mixins and constants
     "BagItemAutoSortButton", "BankPanel", "ChatFrameUtil", "MacroFrame", "ContainerFrameCombinedBags",

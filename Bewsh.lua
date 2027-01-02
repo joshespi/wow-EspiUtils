@@ -1,22 +1,33 @@
 -- Boosh (code name Bewsh): a level-up notification. Everyone says "ding"; this says you booshed.
 -- Players only see "boosh"; identifiers, the banner key and the saved account.bewsh table keep the old name.
 
-local _, EspiUtils = ...
+local addonName, EspiUtils = ...
 
 local Print = EspiUtils.Printer("Boosh", "ffd100")
 
+local ICON = "Interface\\Icons\\Spell_Holy_SurgeOfLight"
 local DISPLAY_SECONDS = 6
+local GUILD_ALERT_SECONDS = 20
+local BLOCK_WINDOW = 2 -- seconds after a guild send in which a blocked action is taken to be that send
 local DEFAULTS = { enabled = true, guild = false, party = false }
 local STORY = "Everyone says \"ding\" when they level, a habit from the EverQuest days. "
     .. "Back in vanilla WoW, Espi joked that it's really more of a \"boosh\" noise, and it stuck."
 
 local settings = {} -- EspiUtils.InitializeBewsh replaces it with the saved table
 local pendingChat = {}
+local guildSend -- the last guild send, until it is known to be blocked: { message, at, story }
 
 local events = CreateFrame("Frame")
 
+-- Forgets a blocked guild post and takes back the alert that offers it.
+local function DropGuildOffer()
+    guildSend = nil
+    EspiUtils.Banner.Dismiss("bewshguild")
+end
+
 local function Dismiss()
     EspiUtils.Banner.Dismiss("bewsh")
+    DropGuildOffer()
 end
 
 -- preview: ignore the hide options (the Preview button and /espiutils boosh test); returns
@@ -26,7 +37,7 @@ local function Show(level, preview)
         key = "bewsh",
         title = "Boosh!",
         text = level and ("You booshed! Level %d."):format(level) or "You booshed!",
-        icon = "Interface\\Icons\\Spell_Holy_SurgeOfLight",
+        icon = ICON,
         duration = DISPLAY_SECONDS,
         tooltip = { "Why boosh?", STORY },
     }
@@ -47,6 +58,43 @@ local function Send(message, channel)
     if pcall(sendChatMessage, message, channel) then return true end
     Print("couldn't post to " .. channel:lower() .. ".")
     return false
+end
+
+-- Opens the chat box with message ready for guild chat; the player's Enter sends it.
+local function OpenGuildChat(message)
+    local open = ChatFrameUtil and ChatFrameUtil.OpenChat or ChatFrame_OpenChat
+    if not (open and pcall(open, "/g " .. message)) then
+        Print("the game blocked the guild post. To post it yourself, type: /g " .. message)
+    end
+end
+
+-- WoW Forever blocks addons from posting to guild chat while it is linked to Discord. The send
+-- raises no error, only ADDON_ACTION_BLOCKED, so remember what was sent until that can arrive.
+local function ExpectGuildSend(message, story)
+    guildSend = { message = message, at = GetTime(), story = story }
+end
+
+local function OnBlocked()
+    local blocked = guildSend
+    guildSend = nil
+    if not blocked or GetTime() - blocked.at > BLOCK_WINDOW then return end
+    -- The player just clicked or typed for the story. A level up can come at any moment, and
+    -- opening the chat box then would take the keyboard, so that one waits for a click.
+    -- Next frame: a typed command's Enter is still closing the chat box until then.
+    if blocked.story then
+        C_Timer.After(0, function() OpenGuildChat(blocked.message) end)
+        return
+    end
+    EspiUtils.Banner.Push({
+        key = "bewshguild",
+        title = "Boosh your guild?",
+        text = "Click here, then press Enter to post it.",
+        icon = ICON,
+        duration = GUILD_ALERT_SECONDS,
+        hold = true, -- a long fight must not lose the post
+        tooltip = { "Why the extra step?", "The game doesn't let addons post to guild chat while it is linked to Discord." },
+        onLeftClick = function() OpenGuildChat(blocked.message) end,
+    })
 end
 
 local function GroupChannel()
@@ -77,6 +125,11 @@ local function ClearPendingChat()
     events:UnregisterEvent("PLAYER_REGEN_ENABLED")
 end
 
+local function PostLevel(message, channel)
+    if channel == "GUILD" then ExpectGuildSend(message) end
+    Send(message, channel)
+end
+
 local function PostChat(message)
     local channels = Channels()
     if #channels == 0 then return end
@@ -86,7 +139,7 @@ local function PostChat(message)
         return
     end
     for _, channel in ipairs(channels) do
-        Send(message, channel)
+        PostLevel(message, channel)
     end
 end
 
@@ -103,20 +156,22 @@ local function FlushChat()
     for _, channel in ipairs(Channels()) do eligible[channel] = true end
     for _, entry in ipairs(queued) do
         for _, channel in ipairs(entry.channels) do
-            if eligible[channel] then Send(entry.message, channel) end
+            if eligible[channel] then PostLevel(entry.message, channel) end
         end
     end
 end
 
 -- Events ----------------------------------------------------------------------
 
-events:SetScript("OnEvent", function(_, event, level)
+events:SetScript("OnEvent", function(_, event, arg1)
     if event == "PLAYER_LEVEL_UP" then
         if not settings.enabled then return end
-        Show(level)
-        PostChat(("boosh (%d)"):format(level or UnitLevel("player") + 1))
+        Show(arg1)
+        PostChat(("boosh (%d)"):format(arg1 or UnitLevel("player") + 1))
     elseif event == "PLAYER_REGEN_ENABLED" then
         FlushChat()
+    elseif event == "ADDON_ACTION_BLOCKED" and arg1 == addonName then
+        OnBlocked()
     end
 end)
 
@@ -124,7 +179,7 @@ end)
 function EspiUtils.InitializeBewsh(store)
     settings = store
     EspiUtils.ApplyDefaults(settings, DEFAULTS)
-    events:RegisterEvent("PLAYER_LEVEL_UP")
+    EspiUtils.RegisterEvents(events, { "PLAYER_LEVEL_UP", "ADDON_ACTION_BLOCKED" })
 end
 
 -- API shared by the slash command and the options screen.
@@ -137,6 +192,8 @@ EspiUtils.Bewsh = {
         if key == "enabled" and not on then
             ClearPendingChat()
             Dismiss()
+        elseif key == "guild" and not on then
+            DropGuildOffer()
         end
     end,
     -- Shows the alert for a few seconds; false when in combat or dead.
@@ -187,6 +244,7 @@ local function TellStory(target)
         Send(STORY, channel)
         return
     end
+    if channel == "GUILD" then ExpectGuildSend(STORY, true) end
     -- Every sentence in STORY must end in . ! or ?, or this pattern drops it.
     for sentence in STORY:gmatch("%S.-[%.!?]") do
         if not Send(sentence, channel) then return end

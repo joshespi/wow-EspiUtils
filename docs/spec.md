@@ -33,14 +33,14 @@ All alerts (Boosh, posture, water, stand up, custom, Well Fed, rebuff) appear in
 - Queue is keyed. Pushing a key already queued or showing replaces it and restarts it.
 - One alert on screen at a time. Redraws are debounced to the next frame; combat start hides the banner immediately.
 - Two kinds of alert:
-  - Timed: has a `duration`. Leaves on its own, or on click. Boosh (6 s) and posture/water/stand up/custom (8 s).
+  - Timed: has a `duration`. Leaves on its own, or on click. Boosh (6 s), its blocked guild post offer (20 s) and posture/water/stand up/custom (8 s).
   - Persistent: no `duration`. Well Fed and rebuff. Stays until its producer dismisses it.
 - Priority: timed alerts first (the one showing, then oldest first), then the persistent alert already showing, then the oldest persistent one. A persistent alert gives way to any timed alert that may show, and returns afterwards.
 - Alerts only show when allowed (see Visibility). An alert that is not allowed waits in the queue.
-- Wait limit: a timed alert that has never started and is not `hold` is dropped after 60 s of waiting (`MAX_WAIT`). Boosh is not `hold`, so it can be dropped. Posture, water, stand up and custom reminders are `hold`, so they wait as long as it takes.
+- Wait limit: a timed alert that has never started and is not `hold` is dropped after 60 s of waiting (`MAX_WAIT`). The Boosh level-up alert is not `hold`, so it can be dropped. The Boosh guild post offer and posture, water, stand up and custom reminders are `hold`, so they wait as long as it takes.
 - A timed alert interrupted mid-display (combat, move mode) pauses its timer and resumes with the time it had left. It does not re-fire `onShow`.
-- Clicks (not in move mode): left-click dismisses a timed alert; right-click also runs its `onRightClick` (snooze for the timed reminders). A persistent alert with an `action` (Well Fed, rebuff) runs it on left-click while `clickFix` is on; other clicks on it do nothing. Without an action, with `clickFix` off, or if the client can't make the button, persistent alerts ignore the mouse. Clicking food pauses food clicks for 12 s (`EAT_PAUSE` in `Food.lua`); the alert still catches the mouse meanwhile. Previews have no action.
-- Boosh has a tooltip with the story.
+- Clicks (not in move mode): either click dismisses a timed alert. Left-click also runs its `onLeftClick` (the Boosh guild post offer), right-click its `onRightClick` (snooze for the timed reminders). A persistent alert with an `action` (Well Fed, rebuff) runs it on left-click while `clickFix` is on; other clicks on it do nothing. Without an action, with `clickFix` off, or if the client can't make the button, persistent alerts ignore the mouse. Clicking food pauses food clicks for 12 s (`EAT_PAUSE` in `Food.lua`); the alert still catches the mouse meanwhile. Previews have no action.
+- Boosh has a tooltip with the story; its guild post offer has one saying why the extra step is needed.
 - Frame strata MEDIUM (under the world map), clamped to the screen, 0.25 s fade-in. Size 300x54, widening to fit the title and text of a new alert, up to 480. Both stay on one line inside the frame; text too long even for that is cut off.
 
 Note on terms: "timed" has two meanings in code. `alert.duration` makes an alert leave on its own (Boosh and the timed reminders). `alert.timed = true` additionally applies the AFK and instance rules (only posture, water, stand up and custom).
@@ -206,7 +206,7 @@ Per module, what happens when an API is missing:
 | Food | `C_Spell.GetSpellName`, `C_UnitAuras.GetAuraDataBySpellName` | `UnitOnTaxi`, `IsSwimming`: that quiet rule is skipped. Tooltip API (`C_TooltipInfo.GetBagItem`): any Consumable/Food & Drink item counts as Well Fed food. `C_Item.IsItemDataCachedByID`, or `C_Item.GetItemSpell` and `C_Spell.IsSpellDataCached`: that loading check is skipped, so a tooltip without Well Fed counts as final sooner. `C_Item.GetItemInfo`, `UnitLevel`: food of any level counts. Item enums fall back to raw IDs (0, 5). `PLAYER_CONTROL_*` events under `pcall`. `C_Item.GetItemNameByID`: the click tooltip says "your food" |
 | Rebuff | same two APIs. A class without tracked buffs gets no reminder and `test` is blocked, but the module is on | `C_SpellBook.IsSpellKnown`, `IsPlayerSpell` or `IsSpellKnown` (any one); `UnitPowerMax` (missing or secret: `UnitPowerType` decides who uses mana); `UnitInRange` (missing or a secret result means the member counts as in range); `UNIT_AURA` payload (missing or secret means every event rescans); `C_Spell.GetSpellTexture` (default icon); `IsInRaid`/`IsInGroup`; `UnitGUID` (missing or secret: no click action for other members, and refused casts are ignored); `SPELL_FAILED_AURA_BOUNCED`, `UNIT_SPELLCAST_SENT`, `UI_ERROR_MESSAGE` (missing, or a secret target, spell or message: refused casts are ignored) |
 | Timed reminders | `C_Timer` only | `UnitIsAFK` |
-| Boosh | none | `C_ChatInfo.SendChatMessage` else `SendChatMessage`; `C_ChatInfo.InChatMessagingLockdown` (missing means chat is never locked); `LE_PARTY_CATEGORY_INSTANCE` (missing means no instance chat) |
+| Boosh | none | `C_ChatInfo.SendChatMessage` else `SendChatMessage`; `C_ChatInfo.InChatMessagingLockdown` (missing means chat is never locked); `LE_PARTY_CATEGORY_INSTANCE` (missing means no instance chat); `ChatFrameUtil.OpenChat` or `ChatFrame_OpenChat` (missing: a blocked guild post is printed as a `/g` line to type) |
 | Minimap button | none | shown on every client, no compartment needed. Addon compartment entry is retail only (TOC fields) |
 | Bag Rules | none to start. Without `ItemLocation`, `sort`/`preview` say "this client has no ItemLocation API" | `BagItemAutoSortButton` (missing prints "Clean Up button not found, use /espiutils bags sort"); combined-bag APIs (fall back to slot order); `C_Bank` and `BankPanel` (missing, or without a function the bank sort needs: no bank sort, and bag sorts leave the bank alone); `C_Bank.ShouldUsePlayerBagsInBank` (missing means each tab sorts alone); `C_Item.CanBeRefunded` (missing means no refund check); `/espiutils bags probe` lists every API it uses that the client lacks |
 | Quest sort | the full `C_QuestLog` set it calls (log, watches, tags, `GetQuestDifficultyLevel`) and `C_PlayerInfo.GetContentDifficultyQuestForPlayer` | scaled level nil for a quest (its plain level is used); quest events under `pcall`; tracker frame `ObjectiveTrackerFrame` (missing prints a note and the command still works); `Constants.QuestWatchConsts` (missing means no cap); `C_SuperTrack` (missing means no waypoint to keep) |
@@ -335,7 +335,7 @@ Commands: `/espiutils custom [list | add <minutes> <title> | del <n> | on <n> | 
 
 ## Boosh level-up alert (`Bewsh.lua`)
 
-Purpose: on `PLAYER_LEVEL_UP`, show a "Boosh!" alert and optionally post `boosh (<level>)` to chat. Code name Bewsh; players see "Boosh". Identifiers, banner key `bewsh` and the saved table name keep the old name.
+Purpose: on `PLAYER_LEVEL_UP`, show a "Boosh!" alert and optionally post `boosh (<level>)` to chat. Code name Bewsh; players see "Boosh". Identifiers, banner keys `bewsh` and `bewshguild` and the saved table name keep the old name.
 
 Settings (`EspiUtilsAccountDB.bewsh`, account-wide):
 
@@ -353,7 +353,8 @@ Behavior:
 - Group channel: home party/raid (`RAID` if in a raid, else `PARTY`), else `INSTANCE_CHAT` if in an instance-category group, else none.
 - Chat lockdown (`InChatMessagingLockdown`): posts are queued and sent at `PLAYER_REGEN_ENABLED`. On flush, channels no longer open are skipped. If chat is still locked, deferred posts are dropped with a message.
 - A failed send prints "couldn't post to <channel>."
-- Turning it off clears pending posts and dismisses the alert. Reset restores defaults and does the same.
+- Blocked guild post (WoW Forever with guild chat linked to Discord): the send raises no error, only `ADDON_ACTION_BLOCKED` naming EspiUtils. Within 2 s of a level-up guild send, it pushes the alert `bewshguild` (20 s, waits as long as it takes to show); a left click opens the chat box with `/g boosh (<level>)`, and the player's Enter sends it. After several level-ups only the newest is offered. For `story guild` the chat box opens on the next frame with the whole story as one message.
+- Turning it off clears pending posts and dismisses both alerts. Turning `guild` off dismisses the guild post offer. Reset restores defaults and does the same.
 - `test` previews the alert for the current level; blocked in combat or dead.
 - `story` prints the story; `story say` sends it as one message; `story party|guild` sends one sentence per message (a sentence must end with `.`, `!` or `?`). Prints a reason when no group, no guild, or chat is locked.
 

@@ -485,14 +485,21 @@ describe("Banner", function()
             local ran = {}
             local function onShow() ran[#ran + 1] = "show" end
             local function onRightClick() ran[#ran + 1] = "right" end
-            local alert = { key = "p", title = "p", duration = 5, onShow = onShow, onRightClick = onRightClick }
-            assert.is_true(Banner.Preview(alert))
-            clock.Advance(0)
-            assert.equal("p", Shown())
-            Click("RightButton")
-            assert.is_nil(Shown())
+            local function onLeftClick() ran[#ran + 1] = "left" end
+            local function Alert()
+                return { key = "p", title = "p", duration = 5, onShow = onShow,
+                    onLeftClick = onLeftClick, onRightClick = onRightClick }
+            end
+            local alert = Alert()
+            for _, button in ipairs({ "LeftButton", "RightButton" }) do
+                assert.is_true(Banner.Preview(alert))
+                clock.Advance(0)
+                assert.equal("p", Shown())
+                Click(button)
+                assert.is_nil(Shown())
+            end
             assert.same({}, ran)
-            assert.same({ key = "p", title = "p", duration = 5, onShow = onShow, onRightClick = onRightClick }, alert)
+            assert.same(Alert(), alert)
         end)
 
         it("wait out combat once queued", function()
@@ -713,6 +720,19 @@ describe("Banner", function()
     end)
 
     describe("clicks", function()
+        it("runs onLeftClick on left-click only", function()
+            local clicks = 0
+            local function onLeftClick() clicks = clicks + 1 end
+            Push({ key = "a", duration = 8, onLeftClick = onLeftClick })
+            Click("RightButton")
+            assert.equal(0, clicks)
+            assert.is_nil(Shown())
+            Push({ key = "a", duration = 8, onLeftClick = onLeftClick })
+            Click("LeftButton")
+            assert.equal(1, clicks)
+            assert.is_nil(Shown())
+        end)
+
         it("dismisses a timed alert on left-click without running onRightClick", function()
             local snoozes = 0
             Push({ key = "a", duration = 8, onRightClick = function() snoozes = snoozes + 1 end })

@@ -361,10 +361,11 @@ end
 -- Events arrive in bursts (several frames react to the same one): render once, next frame.
 local RequestRender = EspiUtils.Debounce(Render)
 
--- alert: { key, title, text, icon, duration, timed, hold, preview, onShow, onRightClick, tooltip = { title, text }, action }
+-- alert: { key, title, text, icon, duration, timed, hold, preview, onShow, onLeftClick, onRightClick, tooltip = { title, text }, action }
 -- timed: wait while AFK and obey "hide in instances"; hold: wait for as long as it takes instead
 -- of being dropped after MAX_WAIT; preview: ignore the hide options. onShow (alerts with a
 -- duration): runs when the alert first comes on screen, not when it resumes after combat.
+-- onLeftClick, onRightClick (alerts with a duration): run as that click dismisses the alert.
 -- action (alerts without a duration): what a left click does, with "clickFix" on:
 -- { type = "spell", spell, unit, guid, label } or { type = "item", item = "item:<id>", label }.
 -- label finishes "Click to ..."; guid: the click does nothing once unit is someone else.
@@ -401,12 +402,12 @@ function Banner.Update(key, text)
 end
 
 -- Pushes a copy of alert as a preview: it ignores the hide options and runs neither onShow nor
--- onRightClick. False, and nothing queued, when previews are blocked (combat, death, a cinematic).
+-- the click functions. False, and nothing queued, when previews are blocked (combat, death, a cinematic).
 function Banner.Preview(alert)
     if not CanPreview() then return false end
     local copy = {}
     for key, value in pairs(alert) do copy[key] = value end
-    copy.preview, copy.onShow, copy.onRightClick = true, nil, nil
+    copy.preview, copy.onShow, copy.onLeftClick, copy.onRightClick = true, nil, nil, nil
     Banner.Push(copy)
     return true
 end
@@ -546,7 +547,7 @@ frame:SetScript("OnDragStop", StopDrag)
 frame:SetScript("OnMouseWheel", function(_, delta)
     if unlocked and layout then Resize(delta) end
 end)
--- Left-click dismisses a timed alert; right-click also runs its onRightClick (e.g. snooze).
+-- Either click dismisses a timed alert and runs its onLeftClick or onRightClick (e.g. snooze).
 -- In move mode, right-click locks.
 frame:SetScript("OnMouseUp", function(_, button)
     if unlocked then
@@ -555,7 +556,13 @@ frame:SetScript("OnMouseUp", function(_, button)
     end
     local entry = current
     if not entry or not entry.alert.duration then return end
-    if button == "RightButton" and entry.alert.onRightClick then EspiUtils.SafeCall(entry.alert.onRightClick) end
+    local onClick
+    if button == "RightButton" then
+        onClick = entry.alert.onRightClick
+    elseif button == "LeftButton" then
+        onClick = entry.alert.onLeftClick
+    end
+    if onClick then EspiUtils.SafeCall(onClick) end
     Remove(entry)
     Render()
 end)

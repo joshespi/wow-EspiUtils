@@ -97,7 +97,7 @@ Typed spell names are matched against your spellbook and near-misses are correct
 
 Everyone says "ding" when they level, a habit from the EverQuest days. Back in vanilla WoW, Espi joked that it's really more of a "boosh" noise, and it stuck.
 
-When you level up, a "Boosh!" alert tells you that you booshed (hover over it for the story; click to dismiss). Optionally post `boosh (<level>)` to guild chat, group chat, or both. Group posts go to your party or raid, or to instance chat if you only have a matchmaking group. Both chat options are off by default. If combat locks chat, posts wait until combat ends.
+When you level up, a "Boosh!" alert tells you that you booshed (hover over it for the story; click to dismiss). Optionally post `boosh (<level>)` to guild chat, group chat, or both. Group posts go to your party or raid, or to instance chat if you only have a matchmaking group. Both chat options are off by default. If combat locks chat, posts wait until combat ends. WoW Forever blocks addons from posting to guild chat while it is linked to Discord; you then get an alert to click that fills in the chat box, and Enter posts it. `story guild` fills in the chat box right away.
 
 `/espiutils boosh [on | off | status | guild | party | test | story [say | party | guild]]` (`/espiutils bewsh` works too). `story` prints the story to you; add `say`, `party` or `guild` to post it there instead (`say` posts it as one message; party and guild get one sentence per message).
 
