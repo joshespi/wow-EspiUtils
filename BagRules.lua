@@ -442,31 +442,34 @@ end
 local bankOpen = false
 
 -- sends every unlocked crafting reagent in the bags to the bank, except from bags set to
--- "Ignore this bag"; returns how many were sent
+-- "Ignore this bag"; returns the slots they were in, { { bag = , slot = }, ... }
 local function DepositReagents()
-    local sent = 0
+    local sent = {}
     for bag = Enum.BagIndex.Backpack, EspiUtils.LAST_BAG do
         for slot = 1, Ignored(bag) and 0 or EspiUtils.NumSlots(bag) do
             local info = C_Container.GetContainerItemInfo(bag, slot)
             if info and not info.isLocked and StaticInfo(info.itemID).reagent then
                 C_Container.UseContainerItem(bag, slot, nil, Enum.BankType and Enum.BankType.Character)
-                sent = sent + 1
+                sent[#sent + 1] = { bag = bag, slot = slot }
             end
         end
     end
     return sent
 end
 
--- Sorts once the deposits have landed (BAG_UPDATE_DELAYED), or after 2s if no event comes.
+-- Sorts once every deposit has landed: after a BAG_UPDATE_DELAYED, when none of the deposited
+-- slots is locked any more, or after 2s at the latest.
 -- depositWait is the fallback timer; it is cancelled so a stale one can't end a later deposit early.
 local depositWait
+local deposited -- the slots DepositReagents sent, while waiting
 
 -- Returns whether a sort was waiting for deposits; it won't run now.
 local function CancelDepositWait()
     if not depositWait then return false end
     depositWait:Cancel()
-    depositWait = nil
+    depositWait, deposited = nil, nil
     frame:UnregisterEvent("BAG_UPDATE_DELAYED")
+    frame:UnregisterEvent("ITEM_LOCK_CHANGED")
     return true
 end
 
@@ -474,8 +477,23 @@ local function FinishDeposit()
     if CancelDepositWait() then Sort() end
 end
 
-local function SortAfterDeposit()
+-- The bag events can arrive while later deposits are still on their way.
+local function CheckDeposit()
+    for _, place in ipairs(deposited or {}) do
+        local info = C_Container.GetContainerItemInfo(place.bag, place.slot)
+        if info and info.isLocked then
+            -- The last slot can unlock after the last bag update. Not registered before the first
+            -- one: the slots also report when they lock.
+            frame:RegisterEvent("ITEM_LOCK_CHANGED")
+            return
+        end
+    end
+    FinishDeposit()
+end
+
+local function SortAfterDeposit(slots)
     if depositWait then return end
+    deposited = slots
     frame:RegisterEvent("BAG_UPDATE_DELAYED")
     depositWait = C_Timer.NewTimer(2, FinishDeposit)
 end
@@ -503,8 +521,9 @@ end
 
 local function CleanUpBags()
     if not CanStart() then return end
-    if db.depositReagents and bankOpen and DepositReagents() > 0 then
-        SortAfterDeposit()
+    local sent = db.depositReagents and bankOpen and DepositReagents() or {}
+    if #sent > 0 then
+        SortAfterDeposit(sent)
     else
         Sort()
     end
@@ -523,8 +542,8 @@ frame:SetScript("OnEvent", function(_, event, arg1)
         EspiUtils.WhenFrame(function() return BankPanel and BankPanel.AutoSortButton end, nil, function(btn)
             HookButton(btn, "bank", SortBank)
         end)
-    elseif event == "BAG_UPDATE_DELAYED" then
-        FinishDeposit()
+    elseif event == "BAG_UPDATE_DELAYED" or event == "ITEM_LOCK_CHANGED" then
+        CheckDeposit()
     elseif event == "BANKFRAME_CLOSED" then
         BagSort.BankClosed()
     elseif event == "PLAYER_REGEN_DISABLED" then
@@ -540,6 +559,11 @@ frame:SetScript("OnEvent", function(_, event, arg1)
     end
 end)
 
+-- Drops a log line that isn't text.
+local function CleanLine(line)
+    return type(line) == "string" and line or nil
+end
+
 function EspiUtils.InitBagRules(settings)
     db = settings
     EspiUtils.ApplyDefaults(db, defaults)
@@ -554,7 +578,7 @@ function EspiUtils.InitBagRules(settings)
         end
         db.questToJunk = nil
     end
-    EspiUtils.SubTable(db, "log")
+    EspiUtils.CompactList(EspiUtils.SubTable(db, "log"), CleanLine)
     frame:RegisterEvent("PLAYER_LOGIN")
     frame:RegisterEvent("PLAYER_REGEN_DISABLED")
     -- Only for the bank; not on every client.

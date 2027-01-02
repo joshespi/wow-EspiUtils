@@ -44,8 +44,8 @@ local function OnChanged()
     Redraw()
 end
 
--- Around every change to the craft list. A focused count box commits first, or it would later
--- write its text over the change.
+-- Before adding to or clearing the craft list: a focused count box commits first, or it would
+-- later write its text over the change.
 local function CommitTyping()
     if view then view.CommitFocusedBox() end
 end
@@ -56,7 +56,8 @@ local function OnListChanged()
 end
 
 local TS = C_TradeSkillUI
--- Needs the Dragonflight-era professions API; checked once at init.
+-- Needs the Dragonflight-era professions API. Without it init returns "unsupported" and
+-- nothing else here runs.
 local supported = TS and TS.GetAllRecipeIDs and TS.GetRecipeInfo and TS.GetRecipeSchematic
     and TS.GetBaseProfessionInfo and true or false
 
@@ -189,9 +190,8 @@ local function BuildSource(store, index)
 end
 
 -- Combined breakdown of craft list entries (see MaterialsCore.lua); nil when none can be read.
--- Unsupported clients have no professions API to read from.
 local function Compute(entries)
-    return supported and entries and Core.ComputeList(BuildSource(db, recipes), entries) or nil
+    return entries and Core.ComputeList(BuildSource(db, recipes), entries) or nil
 end
 
 -- The selected recipe at count as a one-entry list, or nil when none is selected.
@@ -243,16 +243,21 @@ local function AddToList(recipeID, count)
     return entry
 end
 
-local function SetEntryCount(i, count)
-    local entry = craftList[i]
+-- recipeID's entry and its place in the list, or nil when it isn't listed.
+local function FindEntry(recipeID)
+    return Core.FindEntry(craftList, recipeID)
+end
+
+local function SetEntryCount(recipeID, count)
+    local entry = FindEntry(recipeID)
     if not entry then return end
     entry.count = Core.ClampCount(count)
     OnListChanged()
 end
 
-local function RemoveEntry(i)
-    if not craftList[i] then return end
-    CommitTyping()
+local function RemoveEntry(recipeID)
+    local _, i = FindEntry(recipeID)
+    if not i then return end
     table.remove(craftList, i)
     OnListChanged()
 end
@@ -344,6 +349,7 @@ end
 -- What the panel reads and changes (see MaterialsPanel.lua).
 local model = {
     List = function() return craftList end,
+    Entry = FindEntry,
     EntryName = function(entry) return Core.EntryName(entry, RecipeName) end,
     SetCount = SetEntryCount,
     Remove = RemoveEntry,
@@ -395,7 +401,7 @@ end
 
 local function SetEnabled(on)
     db.enabled = on and true or false
-    if db.enabled and supported then
+    if db.enabled then
         Register()
         -- The window may have listed its recipes while the module was off.
         if ProfessionsFrame and ProfessionsFrame:IsShown() then ScheduleIndex() end
@@ -409,11 +415,13 @@ end
 -- store: EspiUtilsDB.materials.
 function EspiUtils.InitializeMaterials(store)
     db = store
-    EspiUtils.ApplyDefaults(db, DEFAULTS, { typed = true })
+    EspiUtils.ApplyDefaults(db, DEFAULTS)
     recipes = EspiUtils.SubTable(db, "recipes")
-    db.list = Core.SanitizeList(EspiUtils.SubTable(db, "list"))
+    local saved = EspiUtils.SubTable(db, "list")
+    EspiUtils.CompactList(saved, function(entry) return entry end) -- SanitizeList stops at a hole
+    db.list = Core.SanitizeList(saved)
     craftList = db.list
-    if not supported then return end
+    if not supported then return "unsupported" end
     -- No message when the frame is missing: the chat commands work without the panel.
     EspiUtils.WhenFrame(GetSchematicForm, "Blizzard_Professions", AttachPanel, { combat = true })
     Tooltip.Attach(tooltipSource)

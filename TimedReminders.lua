@@ -153,10 +153,7 @@ end
 
 -- Returns true when the preview was shown.
 local function Preview(reminder)
-    -- A preview shows even while AFK or in an instance, and leaves the interval alone.
-    local alert = CopyTable(reminder.alert)
-    alert.onShow, alert.onRightClick = nil, nil
-    return EspiUtils.Banner.Preview(alert)
+    return EspiUtils.Banner.Preview(reminder.alert)
 end
 
 -- Adds a reminder, not started yet (Restart). settings: its saved table.
@@ -292,28 +289,26 @@ local function IsBlank(entry)
     return entry.title == "" and entry.text == ""
 end
 
--- Cleans the saved list in place: every entry gets a valid value for each field, blank ones are
--- dropped, and one whose id is invalid or taken moves to a free one while there is any.
+-- Gives a saved entry a valid value for each field but its id; drops a blank one.
+local function CleanCustom(entry)
+    if type(entry) ~= "table" then return nil end
+    entry.title = CleanText(entry.title, MAX_TITLE)
+    entry.text = CleanText(entry.text, MAX_TEXT)
+    EspiUtils.ApplyDefaults(entry, CUSTOM_DEFAULTS, { valid = { minutes = ValidMinutes } })
+    if type(entry.lastShown) ~= "number" then entry.lastShown = nil end
+    return not IsBlank(entry) and entry or nil
+end
+
+-- Cleans the saved list in place. An entry whose id is invalid or taken moves to a free one while
+-- there is any.
 local function SanitizeCustom(list)
-    local keys, byID, homeless = {}, {}, {}
-    for key in pairs(list) do
-        if type(key) == "number" then keys[#keys + 1] = key end
-    end
-    table.sort(keys)
-    for _, key in ipairs(keys) do
-        local entry = list[key]
-        if type(entry) == "table" then
-            entry.title = CleanText(entry.title, MAX_TITLE)
-            entry.text = CleanText(entry.text, MAX_TEXT)
-            EspiUtils.ApplyDefaults(entry, CUSTOM_DEFAULTS, { typed = true, valid = { minutes = ValidMinutes } })
-            if type(entry.lastShown) ~= "number" then entry.lastShown = nil end
-            if not IsBlank(entry) then
-                if EspiUtils.IsWholeInRange(entry.id, 1, MAX_CUSTOM) and not byID[entry.id] then
-                    byID[entry.id] = entry
-                else
-                    homeless[#homeless + 1] = entry
-                end
-            end
+    EspiUtils.CompactList(list, CleanCustom)
+    local byID, homeless = {}, {}
+    for _, entry in ipairs(list) do
+        if EspiUtils.IsWholeInRange(entry.id, 1, MAX_CUSTOM) and not byID[entry.id] then
+            byID[entry.id] = entry
+        else
+            homeless[#homeless + 1] = entry
         end
     end
     for key in pairs(list) do list[key] = nil end

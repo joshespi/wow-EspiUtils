@@ -17,7 +17,7 @@ local SECRET = {} -- what the fake client treats as a secret value
 local SPELLS = {
     [1243] = "Power Word: Fortitude", [21562] = "Prayer of Fortitude", [588] = "Inner Fire",
     [1459] = "Arcane Intellect", [23028] = "Arcane Brilliance", [168] = "Frost Armor",
-    [467] = "Thorns", [6673] = "Battle Shout",
+    [467] = "Thorns", [6673] = "Battle Shout", [11549] = "Battle Shout",
     [19740] = "Blessing of Might", [19742] = "Blessing of Wisdom",
 }
 
@@ -548,6 +548,17 @@ describe("ClassBuffs", function()
             assert.is_true(Reread())
         end)
 
+        it("rescans when the payload or any of its fields is hidden", function()
+            assert.is_true(Aura("party1", SECRET))
+            for _, field in ipairs({ "isFullUpdate", "addedAuras", "updatedAuraInstanceIDs", "removedAuraInstanceIDs" }) do
+                -- Each event drops the unit's cache: fill it again.
+                Evaluate()
+                assert.is_true(Aura("party1", { [field] = SECRET }), field)
+            end
+            Evaluate()
+            assert.is_true(Aura("party1", { addedAuras = { SECRET } }))
+        end)
+
         it("counts any removal when the tracked aura had no instance ID", function()
             w.units.party1.auras["Power Word: Fortitude"] = { expirationTime = 0 }
             Aura("party1")
@@ -559,6 +570,16 @@ describe("ClassBuffs", function()
     end)
 
     describe("a class that buffs only itself", function()
+        it("reports Battle Shout when a higher rank has replaced rank 1", function()
+            Load({ class = "WARRIOR", known = {} })
+            assert.is_nil((Evaluate()))
+            Load({ class = "WARRIOR", known = { [11549] = true } })
+            local text, icon, _, action = Evaluate()
+            assert.equals("Battle Shout missing", text)
+            assert.equals("texture6673", icon)
+            assert.equals("Battle Shout", action.spell)
+        end)
+
         it("ignores other party members' aura events", function()
             Load({ class = "WARRIOR", party = { "Bob" } })
             Give("player", "Battle Shout")
@@ -577,6 +598,16 @@ describe("ClassBuffs", function()
     end)
 
     describe("InitializeRebuff", function()
+        it("resets saved values of the wrong type and leaves good ones unchanged", function()
+            Load({ class = "PRIEST" })
+            local bad = { enabled = "yes", hideResting = 1, lead = "soon" }
+            addon.InitializeRebuff(bad)
+            assert.same({ enabled = true, hideResting = true, lead = 120 }, bad)
+            local good = { enabled = false, hideResting = false, lead = 30 }
+            addon.InitializeRebuff(good)
+            assert.same({ enabled = false, hideResting = false, lead = 30 }, good)
+        end)
+
         it("registers its events in order", function()
             Load({ class = "PRIEST" })
             -- The three aura registrations are the player and party unit frames.
@@ -637,7 +668,21 @@ describe("ClassBuffs", function()
             Load({ class = "ROGUE" })
             assert.is_false(addon.Rebuff.HasBuffs())
             assert.same({}, events.registered)
+            assert.is_nil(addon.InitializeRebuff({})) -- not "unsupported": the client is fine
         end)
+
+        for _, missing in ipairs({ "C_Spell", "C_UnitAuras" }) do
+            it("is unsupported and registers nothing without " .. missing, function()
+                Load({ class = "ROGUE" }) -- registers nothing itself
+                addon.PlayerClass = "PRIEST"
+                _G[missing] = nil
+                local store = {}
+                assert.equals("unsupported", addon.InitializeRebuff(store))
+                assert.same({ enabled = true, hideResting = true, lead = 120 }, store)
+                assert.is_false(addon.Rebuff.HasBuffs())
+                assert.same({}, events.registered)
+            end)
+        end
     end)
 
     describe("group changes", function()

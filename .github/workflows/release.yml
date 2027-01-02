@@ -26,6 +26,18 @@ jobs:
             echo "Tag $GITHUB_REF_NAME does not match TOC version $toc"; exit 1
           fi
 
+      - name: Check CHANGELOG.md has an entry for this version
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          # Drop the byte order mark and any CR so whole lines can be compared.
+          changelog=$(sed '1s/^\xEF\xBB\xBF//; s/\r$//' CHANGELOG.md)
+          if ! printf '%s\n' "$changelog" | grep -Fxq "## $version"; then
+            echo "CHANGELOG.md has no '## $version' heading"; exit 1
+          fi
+          if printf '%s\n' "$changelog" | grep -Fxq '## Unreleased'; then
+            echo "CHANGELOG.md still has an '## Unreleased' heading"; exit 1
+          fi
+
       # Pinned to a commit: this step gets the publishing secrets. v2 as of 2026-12-24.
       - uses: BigWigsMods/packager@01e8631a69c69d7654c788d152630d5fed9e3812
         env:

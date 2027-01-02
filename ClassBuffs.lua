@@ -16,6 +16,8 @@ local DEFAULTS = { enabled = true, hideResting = true, lead = 120 }
 -- manaOnly: group members without a mana bar (warriors, rogues) are not checked.
 -- mine: only auras you cast are watched, and only an expiring one is reported (a
 --       Paladin blessing you gave). Nothing is reported once it has gone.
+-- ranks: higher ranks of the first spell, for one the player stops knowing when the next rank
+--       replaces it (rage abilities; mana spells keep every rank). Only used to tell it is known.
 -- Spell IDs are rank 1 / the base spell; verify them on the client in use.
 local CLASS_BUFFS = {
     PRIEST = {
@@ -31,7 +33,8 @@ local CLASS_BUFFS = {
         { target = "self", ids = { 467 } },                         -- Thorns (often cast on the tank instead)
     },
     WARRIOR = {
-        { target = "self", ids = { 6673 } },                        -- Battle Shout
+        { target = "self", ids = { 6673 },                          -- Battle Shout
+            ranks = { 5242, 6192, 11549, 11550, 11551, 25289 } },
     },
     PALADIN = {
         { target = "group", mine = true, ids = { 19740, 25782 } }, -- Blessing of Might, Greater
@@ -177,15 +180,26 @@ local function Known(id)
     return false
 end
 
+-- Whether the player knows the entry's spell at index i of ids, in any rank.
+local function EntryKnown(entry, i)
+    if Known(entry.ids[i]) then return true end
+    if i == 1 and entry.ranks then
+        for _, id in ipairs(entry.ranks) do
+            if Known(id) then return true end
+        end
+    end
+    return false
+end
+
 -- Localized names of an entry's spells, the ones the player knows first: another caster's
 -- version counts too. None when the player knows none of them. Cached until the spellbook or
 -- spell data changes.
 local function EntryNames(entry)
     if entry.names then return entry.names end
     local names, others = {}, {}
-    for _, id in ipairs(entry.ids) do
+    for i, id in ipairs(entry.ids) do
         local name = C_Spell.GetSpellName(id)
-        if name and Known(id) then
+        if name and EntryKnown(entry, i) then
             names[#names + 1] = name
             entry.iconId = entry.iconId or id
         elseif name then
@@ -254,15 +268,22 @@ local function SeenAny(unitSeen, ids)
     return false
 end
 
+-- Whether the client hides any part of a UNIT_AURA payload. Testing or reading a hidden value is an error.
+local function PayloadHidden(info)
+    return IsSecret(info) or info and (IsSecret(info.isFullUpdate) or IsSecret(info.addedAuras)
+        or IsSecret(info.updatedAuraInstanceIDs) or IsSecret(info.removedAuraInstanceIDs))
+end
+
 -- Whether a UNIT_AURA payload can touch a tracked buff on unit. Without one (older clients),
 -- or when a field is hidden, every event counts.
 local function AuraEventMatters(unit, info)
     -- A member with no cache is out of reach (GROUP_RECHECK looks again) or due a scan already.
     if unit ~= "player" and not cache[unit] then return false end
-    if not info or info.isFullUpdate or not cache[unit] then return true end
+    if PayloadHidden(info) or not info or info.isFullUpdate or not cache[unit] then return true end
     if info.addedAuras then
         local names = TrackedNames()
         for _, aura in ipairs(info.addedAuras) do
+            if IsSecret(aura) then return true end
             local name = aura.name
             if IsSecret(name) or names[name] then return true end
         end
@@ -494,7 +515,6 @@ local rebuffOptions = {
     ready = HasBuffs,
     track = TrackAuras,
     evaluate = Evaluate,
-    canPreview = HasBuffs,
     previewNote = ", for classes with tracked buffs",
     statusExtra = function() return buffs and "" or " No buffs are tracked for this class." end,
 }
@@ -554,9 +574,9 @@ end
 -- store: EspiUtilsDB.rebuff.
 function EspiUtils.InitializeRebuff(store)
     settings = store
-    local supported = EspiUtils.Rebuff.Load(store)
-    buffs = supported and CLASS_BUFFS[EspiUtils.PlayerClass] or nil
-    if not buffs then return end
+    if not EspiUtils.Rebuff.Load(store) then return "unsupported" end
+    buffs = CLASS_BUFFS[EspiUtils.PlayerClass]
+    if not buffs then return end -- a class without tracked buffs: the module still runs and says so
 
     for i = 1, #AURA_UNITS do
         auraFrames[i] = CreateFrame("Frame")

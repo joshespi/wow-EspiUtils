@@ -145,21 +145,21 @@ local function ComputeList(src, entries)
     local result = { entries = {}, raw = {} }
     -- Ranks are gathered before anything is counted: a recipe saved without them may share a
     -- reagent with one that has them.
-    local reagentsOf, yieldOf, variesOf = {}, {}, {}
+    local read = {} -- recipeID -> { reagents, yield, varies }
     for _, entry in ipairs(entries) do
         local reagents, yield, varies = src.reagents(entry.recipeID)
         yield = yield or 1
-        reagentsOf[entry.recipeID], yieldOf[entry.recipeID] = reagents, yield
         -- A yield of 1 isn't shown, so there is no minimum to explain.
-        variesOf[entry.recipeID] = varies and yield > 1
+        read[entry.recipeID] = { reagents = reagents, yield = yield, varies = varies and yield > 1 }
         NoteRanks(ctx.ranks, reagents or {})
     end
     for _, recipe in pairs(src.recipes) do NoteRanks(ctx.ranks, recipe.reagents or {}) end
     for _, entry in ipairs(entries) do
         local id = entry.recipeID
-        local reagents = reagentsOf[id]
+        local recipe = read[id]
+        local reagents = recipe.reagents
         if reagents and #reagents > 0 then
-            if variesOf[id] then ctx.varies = true end
+            if recipe.varies then ctx.varies = true end
             if not src.settings.expandOthers then -- nothing else reads it, and the search is slow
                 ctx.profession = entry.profession or ProfessionOf(id, src.recipes) or src.profession
             end
@@ -170,7 +170,7 @@ local function ComputeList(src, entries)
                 recipeID = id,
                 name = EntryName(entry, src.recipeName),
                 count = entry.count,
-                yield = yieldOf[id],
+                yield = recipe.yield,
             }
         end
     end
@@ -210,14 +210,18 @@ local function ClampCount(n)
     return math.min(MAX_COUNT, math.max(1, math.floor(n)))
 end
 
+-- recipeID's entry in list and its place there, or nil when it isn't listed.
+local function FindEntry(list, recipeID)
+    for i, entry in ipairs(list) do
+        if entry.recipeID == recipeID then return entry, i end
+    end
+end
+
 -- Adds count of recipeID to list, or adds count to its entry if it's already listed.
 -- name is kept only on a new entry; profession (optional) also fills in an entry without one.
 -- Returns the entry.
 local function AddEntry(list, recipeID, count, name, profession)
-    local entry
-    for _, e in ipairs(list) do
-        if e.recipeID == recipeID then entry = e break end
-    end
+    local entry = FindEntry(list, recipeID)
     if not entry then
         entry = { recipeID = recipeID, count = 0, name = name }
         list[#list + 1] = entry
@@ -249,6 +253,7 @@ EspiUtils.MaterialsCore = {
     ShortageText = ShortageText,
     EntryName = EntryName,
     ClampCount = ClampCount,
+    FindEntry = FindEntry,
     AddEntry = AddEntry,
     SanitizeList = SanitizeList,
 }

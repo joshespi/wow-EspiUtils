@@ -5,7 +5,7 @@ local _, EspiUtils = ...
 
 local WELL_FED = 19705 -- Well Fed; matched by name, so every food version counts
 local MAX_LEAD = 300
-local UNSURE_RECHECK = 1 -- seconds until the bags are read again while a food tooltip hasn't loaded
+local UNSURE_RECHECK = 1 -- seconds until the bags are read again while a food's data hasn't loaded
 local FOOD_DEFAULTS = { enabled = true, hideResting = true, lead = 60 }
 
 local wellFedName -- localized; nil until the spell data has loaded
@@ -29,8 +29,19 @@ local GrantsWellFed = EspiUtils.ItemTooltipTest(function(text)
     return text:lower():find(WellFedName():lower(), 1, true) ~= nil
 end, true)
 
--- The first slot holding food that can give Well Fed (bag, slot, itemID), then whether
--- the scan was certain (false when an unloaded tooltip was skipped).
+local levelReached = 0 -- from PLAYER_LEVEL_UP: UnitLevel can still give the old level then
+
+-- Whether the player's level is high enough to eat the item; nil while its data hasn't loaded.
+-- Without the item info API any food counts.
+local function HighEnough(itemID)
+    if not (C_Item.GetItemInfo and UnitLevel) then return true end
+    local name, _, _, _, required = C_Item.GetItemInfo(itemID)
+    if not name then return nil end
+    return (required or 0) <= math.max(UnitLevel("player"), levelReached)
+end
+
+-- The first slot holding food that can give Well Fed and that the player can eat (bag, slot,
+-- itemID), then whether the scan was certain (false when food that hasn't loaded was skipped).
 local function FindFood()
     local certain = true
     for bag = 0, EspiUtils.LAST_BAG do
@@ -39,9 +50,10 @@ local function FindFood()
             if itemID then
                 local _, _, _, _, _, classID, subClassID = C_Item.GetItemInfoInstant(itemID)
                 if classID == FOOD_CLASS and subClassID == FOOD_SUBCLASS then
-                    local grants = GrantsWellFed(bag, slot, itemID)
-                    certain = certain and grants ~= nil
-                    if grants then return bag, slot, itemID, certain end
+                    local usable = GrantsWellFed(bag, slot, itemID)
+                    if usable then usable = HighEnough(itemID) end
+                    certain = certain and usable ~= nil
+                    if usable then return bag, slot, itemID, certain end
                 end
             end
         end
@@ -49,11 +61,11 @@ local function FindFood()
     return nil, nil, nil, certain
 end
 
--- True when the bags hold anything that could give the Well Fed buff.
+-- True when the bags hold anything that could give the player the Well Fed buff.
 local function HasFoodItem()
     if food ~= nil then return food ~= false end
     local bag, slot, itemID, certain = FindFood()
-    -- "no food" is only cached when certain; unloaded tooltip data gets re-checked next time
+    -- "no food" is only cached when certain; unloaded item data gets re-checked next time
     if bag or certain then
         food = bag and { bag = bag, slot = slot, itemID = itemID } or false
     end
@@ -100,7 +112,8 @@ end
 -- Reminder ---------------------------------------------------------------------
 
 local settings -- EspiUtilsDB.food
--- Without these APIs Well Fed can never be read, so the reminder stays off. Set at init.
+-- Without these APIs Well Fed can never be read, so init returns "unsupported". Set at init; the
+-- banner's visibility listener runs before that and on unsupported clients too, and checks it.
 local supported = false
 local events = CreateFrame("Frame")
 local auraTracked = false
@@ -134,7 +147,7 @@ local function Evaluate()
     if not due then
         return nil, nil, remaining and remaining - settings.lead
     end
-    -- Nothing to eat: no reminder. food stays nil while a food tooltip hasn't loaded, and
+    -- Nothing to eat: no reminder. food stays nil while a food's data hasn't loaded, and
     -- no event says when it has.
     if not HasFoodItem() then
         return nil, nil, food == nil and UNSURE_RECHECK or nil
@@ -178,6 +191,10 @@ events:SetScript("OnEvent", function(self, event, arg1)
         end
     elseif event == "BAG_UPDATE_DELAYED" then
         if BagsChanged() and IsPlayerInWorld() then UpdateReminder() end
+    elseif event == "PLAYER_LEVEL_UP" then
+        levelReached = arg1 or 0
+        food = food or nil -- "no food" may have been food above the old level
+        EspiUtils.Food.RequestUpdate()
     elseif event == "UNIT_AURA" then
         -- Aura events arrive in bursts; update once after they settle.
         EspiUtils.Food.RequestUpdate()
@@ -191,10 +208,11 @@ end)
 -- store: EspiUtilsDB.food.
 function EspiUtils.InitializeFood(store)
     settings, supported = store, EspiUtils.Food.Load(store)
-    if not supported then return end
+    if not supported then return "unsupported" end
     -- PLAYER_CONTROL_*: flight paths, where GetFoodState stays quiet. Not on every client.
     EspiUtils.Food.Start(events, { "PLAYER_UPDATE_RESTING", "ADDON_RESTRICTION_STATE_CHANGED",
-        "SPELL_DATA_LOAD_RESULT", "BAG_UPDATE_DELAYED", "PLAYER_CONTROL_LOST", "PLAYER_CONTROL_GAINED" }, function()
+        "SPELL_DATA_LOAD_RESULT", "BAG_UPDATE_DELAYED", "PLAYER_CONTROL_LOST", "PLAYER_CONTROL_GAINED",
+        "PLAYER_LEVEL_UP" }, function()
         if C_Spell.RequestLoadSpellData then
             C_Spell.RequestLoadSpellData(WELL_FED)
         end

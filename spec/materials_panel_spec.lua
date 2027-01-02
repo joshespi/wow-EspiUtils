@@ -329,6 +329,112 @@ describe("Materials panel", function()
         end)
     end)
 
+    describe("a click or typed count before the redraw", function()
+        -- Firing a script without a Flush leaves the rows as they were drawn.
+        local function Listed()
+            return Run({ list = {
+                { recipeID = 1, count = 1, name = "Bolt Stew" },
+                { recipeID = 2, count = 2, name = "Thread Soup" },
+                { recipeID = 4, count = 4, name = "Weave Bolt" },
+            } })
+        end
+        -- The list as { [recipeID] = count }.
+        local function Counts(t)
+            local counts = {}
+            for _, entry in ipairs(t.list) do counts[entry.recipeID] = entry.count end
+            return counts
+        end
+
+        it("two clicks on x remove one recipe", function()
+            local t = Listed()
+            local remove = t.Row(1).remove
+            remove:Fire("OnClick")
+            remove:Fire("OnClick")
+            assert.same({ [2] = 2, [4] = 4 }, Counts(t))
+            t.timer.Flush()
+            assert.same({ [2] = 2, [4] = 4 }, Counts(t))
+            assert.equals("Thread Soup", t.Row(1).name:GetText())
+        end)
+
+        it("x on two rows removes the two recipes shown", function()
+            local t = Listed()
+            t.Row(1).remove:Fire("OnClick")
+            t.Row(2).remove:Fire("OnClick")
+            assert.same({ [4] = 4 }, Counts(t))
+        end)
+
+        it("- and + change the recipe shown, or nothing once it is removed", function()
+            local t = Listed()
+            t.Row(1).remove:Fire("OnClick")
+            t.Row(1).plus:Fire("OnClick")
+            t.Row(1).minus:Fire("OnClick")
+            assert.same({ [2] = 2, [4] = 4 }, Counts(t))
+            t.Row(2).plus:Fire("OnClick")
+            assert.same({ [2] = 3, [4] = 4 }, Counts(t))
+        end)
+
+        it("a count typed and entered goes to the recipe shown", function()
+            local t = Listed()
+            t.Row(1).remove:Fire("OnClick")
+            t.Type(t.Row(2).box, "7")
+            t.Row(2).box:Fire("OnEnterPressed")
+            assert.same({ [2] = 7, [4] = 4 }, Counts(t))
+        end)
+
+        it("a count being typed follows its recipe when the row is reused", function()
+            local t = Listed()
+            local box = t.Row(2).box
+            t.Type(box, "7")
+            t.Click(t.Row(1).remove)
+            assert.same({ [2] = 7, [4] = 4 }, Counts(t))
+            assert.is_false(box:HasFocus())
+            assert.equals("7", t.Row(1).box:GetText())
+            assert.equals("4", box:GetText())
+        end)
+
+        it("a count being typed follows its recipe when the row is hidden, in combat too", function()
+            local t = Listed()
+            t.combat = true
+            t.Type(t.Row(3).box, "9")
+            t.Click(t.Row(1).remove)
+            assert.same({ [2] = 2, [4] = 9 }, Counts(t))
+            assert.equals("9", t.Row(2).box:GetText())
+            assert.is_false(t.Row(3).box:IsShown())
+        end)
+
+        it("a count being typed is dropped with its recipe", function()
+            local t = Listed()
+            t.Type(t.Row(1).box, "7")
+            t.Click(t.Row(1).remove)
+            assert.same({ [2] = 2, [4] = 4 }, Counts(t))
+            assert.equals("2", t.Row(1).box:GetText())
+            t.Type(t.Row(2).box, "8")
+            t.Click(t.Row(2).remove) -- the last row, so its box hides
+            assert.same({ [2] = 2 }, Counts(t))
+        end)
+
+        it("a count being typed stays in its box when a row below is removed", function()
+            local t = Listed()
+            local box = t.Row(1).box
+            t.Type(box, "7")
+            t.Click(t.Row(3).remove)
+            assert.is_true(box:HasFocus())
+            assert.equals("7", box:GetText())
+            box:ClearFocus()
+            t.timer.Flush()
+            assert.same({ [1] = 7, [2] = 2 }, Counts(t))
+        end)
+
+        it("Escape puts back the count of the recipe shown", function()
+            local t = Listed()
+            t.Row(1).remove:Fire("OnClick")
+            t.Type(t.Row(2).box, "7")
+            t.Row(2).box:Fire("OnEscapePressed")
+            assert.equals("2", t.Row(2).box:GetText())
+            assert.same({ [2] = 2, [4] = 4 }, Counts(t))
+        end)
+    end)
+
     describe("Clear", function()
         it("empties the list and disables the Clear button", function()
             local t = Run({ list = {

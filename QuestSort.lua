@@ -24,12 +24,11 @@ local ST = C_SuperTrack or {}
 local getContentDifficulty = C_PlayerInfo and C_PlayerInfo.GetContentDifficultyQuestForPlayer
 
 -- Whether the client has every quest function the adapter below calls. Without them the
--- module does nothing; the manual actions and turning sorting on say so.
+-- module's init returns "unsupported" and nothing else here runs.
 local SUPPORTED = CQ and CQ.GetNumQuestWatches and CQ.GetQuestIDForQuestWatchIndex
     and CQ.GetLogIndexForQuestID and CQ.GetInfo and CQ.GetNumQuestLogEntries
     and CQ.AddQuestWatch and CQ.RemoveQuestWatch and CQ.GetQuestTagInfo
     and CQ.GetQuestDifficultyLevel and getContentDifficulty and true or false
-local UNSUPPORTED = "this game client isn't supported."
 
 -- One adapter over the client's quest API; no quest call below goes around it.
 -- Quests are named by quest ID; no function here takes or returns a log index.
@@ -149,10 +148,6 @@ end
 
 -- Prints and returns true while the tracker can't be changed.
 local function TrackerLocked()
-    if not SUPPORTED then
-        Print(UNSUPPORTED)
-        return true
-    end
     if not InCombatLockdown() then return false end
     Print("can't change the tracker in combat.")
     return true
@@ -440,7 +435,7 @@ end
 
 local RequestAutoSort = EspiUtils.Debounce(AutoSort)
 function Schedule()
-    if not (SUPPORTED and db.enabled) then return end
+    if not db.enabled then return end
     RequestAutoSort()
 end
 
@@ -465,10 +460,6 @@ end
 local function SetEnabled(on)
     db.enabled = on and true or false
     Resume()
-    if db.enabled and not SUPPORTED then
-        Print(UNSUPPORTED)
-        return
-    end
     Print(db.enabled and "on: tracked quests sort by level." or "off: the tracker keeps its current order.")
 end
 
@@ -511,8 +502,9 @@ end
 -- store: EspiUtilsDB.questSort.
 function EspiUtils.InitializeQuestSort(store)
     db = store
-    EspiUtils.ApplyDefaults(db, DEFAULTS, { valid = { order = function(v) return ORDER_TEXT[v] ~= nil end } })
-    if not SUPPORTED then return end
+    EspiUtils.ApplyDefaults(db, DEFAULTS,
+        { valid = { order = function(v) return ORDER_TEXT[v] ~= nil end } })
+    if not SUPPORTED then return "unsupported" end
     -- The tracker is its own addon, which may load after us.
     EspiUtils.WhenFrame(GetTracker, "Blizzard_ObjectiveTracker", AttachTrackerButton, {
         combat = true,

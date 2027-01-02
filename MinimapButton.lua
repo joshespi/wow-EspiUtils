@@ -102,7 +102,7 @@ EspiUtils.MinimapButton = {
 -- store: EspiUtilsAccountDB.minimap.
 function EspiUtils.InitMinimapButton(store)
     -- A value of the wrong type falls back to its default.
-    EspiUtils.ApplyDefaults(store, DEFAULTS, { typed = true })
+    EspiUtils.ApplyDefaults(store, DEFAULTS)
     settings = store
     button = CreateButton()
     UpdatePosition()

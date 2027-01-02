@@ -81,12 +81,31 @@ local function CreateSpellPicker(mo, onAdded)
     return picker
 end
 
+-- Shift-clicking a spell in the spellbook hands its link to the chat box. Puts the spell's name in
+-- box too while that has the focus, after a comma when there is text already.
+local function AcceptSpellLinks(box)
+    local function insert(link)
+        if type(link) ~= "string" or not box:HasFocus() then return end
+        local name = link:match("|Hspell:[^|]*|h%[?(.-)%]?|h")
+        if not name then return end
+        local text = strtrim(box:GetText()):gsub("%s*,$", "")
+        box:SetText(text == "" and name or text .. ", " .. name)
+    end
+    -- Newer clients moved the function; the old name is then only an alias.
+    if ChatFrameUtil and ChatFrameUtil.InsertLink then
+        hooksecurefunc(ChatFrameUtil, "InsertLink", insert)
+    elseif ChatEdit_InsertLink then
+        hooksecurefunc("ChatEdit_InsertLink", insert)
+    end
+end
+
 function EspiUtils.BuildMouseoverPage(panel)
-    AddNote(panel, "Keeps a mouseover cast macro (named \"MO <spell>\") for each spell in this class's list. The list is shared by your characters of the same class; macros are per character. Changes made in combat apply when it ends.")
+    AddNote(panel, "Keeps a mouseover cast macro (named \"MO <spell>\") for each spell in this class's list. The list is shared by your characters of the same class; macros are per character. Changes made in combat apply when it ends, and those made while the game's macro window is open apply when you close it.")
     local mo = EspiUtils.Mouseover
 
     local box = PlaceEditBox(panel, 360, 22, panel.y)
     box:SetMaxLetters(200)
+    AcceptSpellLinks(box)
     panel.y = panel.y - 30
 
     local refreshList

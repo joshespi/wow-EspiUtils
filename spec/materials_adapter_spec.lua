@@ -73,7 +73,7 @@ local function Setup(opts)
 
     local settings = { materials = {} }
     for k, v in pairs(opts.settings or {}) do settings.materials[k] = v end
-    addon.InitializeMaterials(settings.materials)
+    seen.initResult = addon.InitializeMaterials(settings.materials)
     return addon, settings, seen
 end
 
@@ -501,21 +501,22 @@ describe("Materials adapter", function()
 
         it("shows the panel when every function is there", function()
             local _, _, seen = Run({ window = true })
+            assert.is_nil(seen.initResult)
             assert.equals(1, Panels(seen))
         end)
 
         for _, missing in ipairs({ true, "GetAllRecipeIDs", "GetRecipeInfo", "GetRecipeSchematic", "GetBaseProfessionInfo" }) do
             local what = missing == true and "C_TradeSkillUI" or missing
-            it("raises no error, indexes nothing and shows no panel without " .. what, function()
+            it("is unsupported, indexes nothing and shows no panel without " .. what, function()
                 local addon, settings, seen = Run({
                     noAPI = missing, window = true, recipes = { [5] = Recipe(BOLT, { Slot(THREAD, 3, BASIC) }) },
                     settings = { list = { { recipeID = 1, count = 1, name = "Saved" } } },
                 })
-                addon.HandleMaterialsCommand("off", "")
-                addon.HandleMaterialsCommand("on", "")
+                assert.equals("unsupported", seen.initResult)
+                assert.same({}, seen.events.registered)
                 ListUpdate(seen)
-                addon.HandleMaterialsCommand("list", "")
-                assert.equals("no reagents found for the craft list.", addon.messages[3])
+                assert.same({}, addon.messages)
+                assert.same({ { recipeID = 1, count = 1, name = "Saved" } }, settings.materials.list)
                 assert.same({}, settings.materials.recipes)
                 assert.equals(0, Panels(seen))
             end)
@@ -550,6 +551,13 @@ describe("Materials adapter", function()
             assert.same({ { recipeID = 1, count = 2 } }, settings.materials.list)
         end)
 
+        it("mats status counts the known recipes and the craft list", function()
+            local addon = Run({ settings = { showPanel = false, list = { { recipeID = 1, count = 2 } },
+                recipes = { [BOLT] = { recipeID = 7, yield = 1, reagents = {} } } } })
+            addon.HandleMaterialsCommand("status", "")
+            assert.same({ "on, panel off, 1 recipes known, 1 on the craft list." }, addon.messages)
+        end)
+
         it("an unknown word prints the usage", function()
             local addon = Run()
             addon.HandleMaterialsCommand("bogus", "")
@@ -563,6 +571,14 @@ describe("Materials adapter", function()
                 { recipeID = 1, count = 2.5, name = "Saved" }, "junk", { recipeID = 1, count = 1 },
             } } })
             assert.same({ { recipeID = 1, count = 3, name = "Saved" } }, settings.materials.list)
+        end)
+
+        it("keeps the saved recipes after a hole", function()
+            local _, settings = Run({ settings = { list = {
+                [1] = { recipeID = 1, count = 1 }, [3] = { recipeID = 2, count = 4 }, [9] = { recipeID = 3, count = 2 },
+            } } })
+            assert.same({ { recipeID = 1, count = 1 }, { recipeID = 2, count = 4 }, { recipeID = 3, count = 2 } },
+                settings.materials.list)
         end)
 
         it("starts an empty list when none is saved", function()

@@ -121,12 +121,36 @@ local function apply()
     return { made = made, updated = updated, removed = removed, notes = notes }
 end
 
--- Syncs now, or once combat ends. verbose: also report when nothing needed to change (the sync
--- command and button). Returns false when it has to wait for combat.
-local function sync(verbose)
+-- The game's macro window saves its text by macro number when it closes. Creating or deleting a
+-- macro shifts the numbers, so a sync in between could make it save over a different macro.
+local sync
+local windowHooked, waitingForWindow = false, false
+
+-- Whether the macro window is open; if so, syncs once it closes.
+local function waitForMacroWindow()
+    if not (MacroFrame and MacroFrame:IsShown()) then return false end
+    waitingForWindow = true
+    if not windowHooked then
+        windowHooked = true
+        MacroFrame:HookScript("OnHide", function() -- after the window's own handler has saved
+            if not waitingForWindow then return end
+            waitingForWindow = false
+            sync()
+        end)
+    end
+    return true
+end
+
+-- Syncs now, or once combat ends and the macro window is closed. verbose: also report when nothing
+-- needed to change (the sync command and button). Returns false and what it waits for when it
+-- has to wait.
+function sync(verbose)
     if InCombatLockdown() then
         EspiUtils.AfterCombat("mouseover", sync)
-        return false
+        return false, "in combat, macros sync when it ends"
+    end
+    if waitForMacroWindow() then
+        return false, "the macro window is open, macros sync when you close it"
     end
     local result = apply()
     for _, note in ipairs(result.notes) do say(note) end
@@ -139,9 +163,8 @@ local function sync(verbose)
 end
 
 local function requestSync(verbose)
-    if not sync(verbose) then
-        say("in combat, macros sync when it ends")
-    end
+    local done, reason = sync(verbose)
+    if not done then say(reason) end
 end
 
 -- Spellbook scan (castable spells only), cached until the book changes.
@@ -241,7 +264,8 @@ local LINK_EDGE = "\2"
 local function unlinkSpells(text)
     local count
     text, count = text:gsub("|Hspell:(%d+)[^|]*|h%[?(.-)%]?|h", function(id, shown)
-        return LINK_EDGE .. (C_Spell.GetSpellName(tonumber(id)) or shown):gsub(",", LINK_COMMA) .. LINK_EDGE
+        local name = C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(tonumber(id))
+        return LINK_EDGE .. (name or shown):gsub(",", LINK_COMMA) .. LINK_EDGE
     end)
     if count == 0 then return text end
     -- the link's colour codes
@@ -249,24 +273,32 @@ local function unlinkSpells(text)
     return (text:gsub(LINK_EDGE .. "%s*" .. LINK_EDGE, ","):gsub(LINK_EDGE, ""))
 end
 
--- The comma-separated spell names in text, trimmed, blanks left out. Text that is one spell's
--- full name stays whole, since some names hold commas ("Storm, Earth, and Fire").
-local function splitSpells(text)
-    text = unlinkSpells(text)
-    local whole = strtrim(text)
-    if whole:find(",", 1, true) then
-        if find(whole) then return { whole } end
-        local lower = whole:lower()
-        for _, e in ipairs(getBook()) do
-            if e.lower == lower then return { whole } end
-        end
+-- Whether name is a listed spell or one in the spellbook.
+local function isSpell(name)
+    if find(name) then return true end
+    local lower = name:lower()
+    for _, e in ipairs(getBook()) do
+        if e.lower == lower then return true end
     end
+    return false
+end
+
+-- The comma-separated spell names in text, trimmed, blanks left out. Some names hold commas
+-- ("Storm, Earth, and Fire"), so the longest run of pieces that is one spell's name stays whole.
+local function splitSpells(text)
     local pieces = {}
-    for piece in text:gmatch("[^,]+") do
+    for piece in unlinkSpells(text):gmatch("[^,]+") do
         piece = strtrim(piece):gsub(LINK_COMMA, ",")
         if piece ~= "" then pieces[#pieces + 1] = piece end
     end
-    return pieces
+    local names, i = {}, 1
+    while i <= #pieces do
+        local last = #pieces
+        while last > i and not isSpell(table.concat(pieces, ", ", i, last)) do last = last - 1 end
+        names[#names + 1] = table.concat(pieces, ", ", i, last)
+        i = last + 1
+    end
+    return names
 end
 
 local function add(cmd, list)
@@ -294,7 +326,7 @@ local function add(cmd, list)
             else
                 table.insert(spells, { name = spell, kind = kind })
             end
-            if not C_Spell.GetSpellInfo(spell) then
+            if C_Spell and C_Spell.GetSpellInfo and not C_Spell.GetSpellInfo(spell) then
                 say(spell .. ": not in your spellbook (other spec?), saved anyway")
             end
             changed = true
@@ -392,14 +424,26 @@ f:SetScript("OnEvent", function(_, event)
     end
 end)
 
--- settings: EspiUtilsAccountDB.mouseover
+-- SavedVariables can be hand-edited or corrupt. Fixes one entry of the saved list: plain text becomes
+-- a friendly spell, an unknown kind becomes help, and only one without a usable name is dropped.
+local function cleanEntry(e)
+    if type(e) == "string" then e = { name = strtrim(e), kind = "help" } end
+    if type(e) ~= "table" or type(e.name) ~= "string" or not e.name:find("%S") then return nil end
+    if not COND[e.kind] then e.kind = "help" end
+    return e
+end
+
+-- Whether the client has every macro function this file calls.
+local function HasMacroAPI()
+    return GetNumMacros and GetMacroInfo and GetMacroBody and GetMacroIndexByName
+        and CreateMacro and EditMacro and DeleteMacro and true or false
+end
+
+-- settings: EspiUtilsAccountDB.mouseover, left as it is on a client without the macro functions.
 function EspiUtils.InitMouseover(settings)
+    if not HasMacroAPI() then return "unsupported" end
     spells = EspiUtils.SubTable(EspiUtils.SubTable(settings, "spells"), EspiUtils.PlayerClass)
-    for _, e in ipairs(spells) do
-        if not COND[e.kind] then
-            e.kind = "help" -- hand-edited or corrupt SavedVariables
-        end
-    end
+    EspiUtils.CompactList(spells, cleanEntry)
     f:RegisterEvent("PLAYER_LOGIN")
     f:RegisterEvent("SPELLS_CHANGED")
     f:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")

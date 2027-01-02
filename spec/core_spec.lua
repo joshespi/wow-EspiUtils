@@ -6,7 +6,7 @@ local helpers = require("helpers")
 local GLOBALS = {
     "CreateFrame", "InCombatLockdown", "geterrorhandler", "C_AddOns", "IsAddOnLoaded",
     "GetAddOnInfo", "EventUtil", "C_TooltipInfo", "issecretvalue", "C_Container",
-    "C_UnitAuras", "GameTooltip",
+    "C_UnitAuras", "GameTooltip", "C_Item", "C_Spell",
     "ContainerFrame_GetContainerNumSlots", "GetContainerNumSlots",
 }
 
@@ -331,6 +331,41 @@ describe("Core", function()
             assert.equals(3, reads)
             _G.C_TooltipInfo = nil
             assert.equals("no API", test(1, 2, 12))
+        end)
+
+        it("ItemTooltipTest isn't sure of no match until the item and its spell have loaded", function()
+            local itemLoaded, spellLoaded, requested = false, false, {}
+            _G.C_Item = {
+                IsItemDataCachedByID = function() return itemLoaded end,
+                RequestLoadItemDataByID = function(id) requested[#requested + 1] = "item " .. id end,
+                GetItemSpell = function() return "Food", 77 end,
+            }
+            _G.C_Spell = {
+                IsSpellDataCached = function() return spellLoaded end,
+                RequestLoadSpellData = function(id) requested[#requested + 1] = "spell " .. id end,
+            }
+            local test = addon.ItemTooltipTest(function(text) return text == "Well Fed" end, true)
+            Lines("Bread")
+            assert.is_nil(test(1, 2, 10))
+            itemLoaded = true
+            assert.is_nil(test(1, 2, 10))
+            assert.same({ "item 10", "spell 77" }, requested)
+            spellLoaded = true
+            Lines("Bread", "Well Fed")
+            assert.is_true(test(1, 2, 10))
+            Lines("Water")
+            assert.is_false(test(1, 2, 11))
+        end)
+
+        it("ItemTooltipTest trusts a match, and no match where the client can't say what has loaded", function()
+            local test = addon.ItemTooltipTest(function(text) return text == "Well Fed" end, true)
+            _G.C_Item = { IsItemDataCachedByID = function() return false end }
+            _G.C_Spell = nil
+            Lines("Bread", "Well Fed")
+            assert.is_true(test(1, 2, 10))
+            _G.C_Item = {}
+            Lines("Water")
+            assert.is_false(test(1, 2, 11))
         end)
     end)
 

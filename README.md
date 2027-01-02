@@ -8,7 +8,7 @@ This addon replaces the standalone EspiBagRules and MouseoverMacros addons. A mo
 
 ### Food reminder
 
-Shows a reminder when Well Fed is missing or about to expire. It stays quiet when you carry no food, while swimming, or on a flight path.
+Shows a reminder when Well Fed is missing or about to expire. It stays quiet when you carry no such food you are high enough level to eat, while swimming, or on a flight path.
 
 `/espiutils food [on | off | status | lead <seconds> | test]`
 
@@ -89,7 +89,7 @@ Keeps a character macro named `MO <spell>` for each spell in a per-class list:
 /cast [@mouseover,help,nodead][] Flash Heal
 ```
 
-`/espiutils mouseover [add | harm | del | list | sync] <spells>`. `add` casts on a friendly mouseover, `harm` on a hostile one, both falling back to your target. Shift-click spells in the spellbook to insert them. The list is shared by all characters of the same class; macros are per character. Macro names are cut to 16 characters, so two spells that end up with the same name can't both be added. `/momacro` still works.
+`/espiutils mouseover [add | harm | del | list | sync] <spells>`. `add` casts on a friendly mouseover, `harm` on a hostile one, both falling back to your target. Shift-click spells in the spellbook to insert them. The list is shared by all characters of the same class; macros are per character. Macro names are cut to 16 characters, so two spells that end up with the same name can't both be added. Changes made in combat, or while the game's macro window is open, reach your macros once that is over. `/momacro` still works.
 
 Typed spell names are matched against your spellbook and near-misses are corrected. On the settings page, "Pick spells" lists your spellbook with Friendly and Hostile buttons; or type spells and press Enter (friendly) or use the Add buttons; each listed spell has an X to remove it and a button to switch it between friendly and hostile.
 
@@ -108,6 +108,26 @@ Copy the `EspiUtils` folder into `_retail_/Interface/AddOns/` (or the Forever eq
 ## Development
 
 Developers: see the [behavior spec](docs/spec.md) for rules, defaults, saved data and client support.
+
+Lint and run the specs with a local [luacheck](https://github.com/lunarmodules/luacheck) and [busted](https://github.com/lunarmodules/busted):
+
+```sh
+luacheck .
+busted spec
+```
+
+Or with Docker:
+
+```sh
+docker run --rm -v "$PWD:/data:ro" -w /data ghcr.io/lunarmodules/luacheck:v1.2.0 .
+docker run --rm -v "$PWD:/data:ro" -w /data ghcr.io/lunarmodules/busted:v2.2.0 spec
+```
+
+To run both before each commit that touches Lua files or their config, enable the hook once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
 
 ## Feedback and support
 

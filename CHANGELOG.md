@@ -1,5 +1,20 @@
 ﻿# Changelog
 
+## 1.24.0
+
+- The rebuff reminder recognizes Battle Shout at every rank. Training rank 2 or higher replaces rank 1, the only one it looked for, so warriors stopped getting the alert.
+- The rebuff reminder no longer raises an error when the game hides the details of a buff change, as it can in dungeons.
+- A damaged entry in the saved Mouseover spell list no longer keeps Mouseover from starting or raises an error at login. Entries that are just a spell name are repaired as friendly spells, and only entries without a usable name are removed.
+- Bag Rules, Quest Sort and the food, rebuff, posture, water and stand up reminders put a damaged on/off setting back to its default, and Bag Rules drops damaged lines from its log.
+- Raw Materials: clicking x twice quickly on a craft list row no longer removes the next recipe too. The buttons and the count box always act on the recipe the row shows.
+- On a game client without the functions a feature needs, its chat commands and settings page now say it is off on this client. Commands such as `/espiutils mats on` used to answer as if it worked. This covers the food and rebuff reminders, Quest Sort, Raw Materials and Mouseover Macros.
+- The Well Fed reminder waits until a food's full tooltip has loaded before deciding that it can't give the buff, so food can't be missed right after login.
+- The Well Fed reminder ignores food your character is too low level to eat.
+- Mouseover Macros waits to change your macros while the game's macro window is open, and syncs when you close it. A change in between could make the window save over a different macro.
+- Shift-clicking a spell in the spellbook puts its name in the text box on the Mouseover Macros page while you are typing there.
+- Mouseover Macros recognizes a spell whose name holds commas (Storm, Earth, and Fire) also when it is typed along with other spells.
+- With "Deposit reagents when the bank is open" on, Clean Up waits until every deposit has landed before it sorts.
+
 ## 1.23.1
 
 - When the game refuses a rebuff with "A more powerful spell is already active" (a Scroll of Intellect over a low rank of Arcane Intellect, for example), the alert goes away and that buff isn't reported on that player for 10 minutes.

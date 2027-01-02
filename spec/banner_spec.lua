@@ -481,6 +481,20 @@ describe("Banner", function()
             end)
         end
 
+        it("run no callbacks and leave the caller's alert as it was", function()
+            local ran = {}
+            local function onShow() ran[#ran + 1] = "show" end
+            local function onRightClick() ran[#ran + 1] = "right" end
+            local alert = { key = "p", title = "p", duration = 5, onShow = onShow, onRightClick = onRightClick }
+            assert.is_true(Banner.Preview(alert))
+            clock.Advance(0)
+            assert.equal("p", Shown())
+            Click("RightButton")
+            assert.is_nil(Shown())
+            assert.same({}, ran)
+            assert.same({ key = "p", title = "p", duration = 5, onShow = onShow, onRightClick = onRightClick }, alert)
+        end)
+
         it("wait out combat once queued", function()
             Banner.Preview({ key = "p", title = "p" })
             clock.Advance(0)

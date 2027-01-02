@@ -25,21 +25,15 @@ describe("Util", function()
             assert.same({ on = true, size = 3, name = "x" }, db)
         end)
 
-        it("keeps a value of another type without typed", function()
-            local db = { size = "big" }
-            addon.ApplyDefaults(db, DEFAULTS)
-            assert.equal("big", db.size)
-        end)
-
         it("with overwrite resets every key", function()
             local db = { on = false, size = 3, extra = 1 }
             addon.ApplyDefaults(db, DEFAULTS, { overwrite = true })
             assert.same({ on = true, size = 10, name = "x", extra = 1 }, db)
         end)
 
-        it("with typed resets values whose type differs", function()
+        it("resets values whose type differs", function()
             local db = { on = "yes", size = 3, name = 5 }
-            addon.ApplyDefaults(db, DEFAULTS, { typed = true })
+            addon.ApplyDefaults(db, DEFAULTS)
             assert.same({ on = true, size = 3, name = "x" }, db)
         end)
 
@@ -99,6 +93,20 @@ describe("Util", function()
             request()
             timer.Flush()
             assert.equal(2, runs)
+        end)
+    end)
+
+    describe("CompactList", function()
+        it("keeps what clean returns, in order and past holes, in the same table", function()
+            local list = { [1] = "a", [2] = 5, [4] = "b", [9] = "c", note = "x" }
+            addon.CompactList(list, function(v) return type(v) == "string" and v:upper() or nil end)
+            assert.same({ "A", "B", "C", note = "x" }, list)
+        end)
+
+        it("leaves an empty list empty", function()
+            local list = {}
+            addon.CompactList(list, function(v) return v end)
+            assert.same({}, list)
         end)
     end)
 

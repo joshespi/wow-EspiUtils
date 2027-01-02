@@ -75,6 +75,7 @@ end
 
 local function SaveGlobals(names)
     for _, name in ipairs(MACRO_GLOBALS) do names[#names + 1] = name end
+    names[#names + 1] = "MacroFrame"
     return helpers.SaveGlobals(names)
 end
 
@@ -165,6 +166,15 @@ describe("MouseoverMacros list", function()
             assert.same({ "Smite" }, Names())
         end)
 
+        it("uses the link's text when the client can't look up spell names", function()
+            for _, api in ipairs({ { GetSpellInfo = function() return {} end }, false }) do
+                _G.C_Spell = api or nil
+                mo.Add("add", "|cnIQ4:|Hspell:2|h[Smite]|h|r")
+                assert.same({ "Smite" }, Names())
+                mo.Remove("Smite")
+            end
+        end)
+
         it("removes a linked spell", function()
             mo.Add("add", SEF)
             mo.Remove(Link(1, SEF))
@@ -183,6 +193,14 @@ describe("MouseoverMacros list", function()
         mo.Add("add", SEF)
         mo.Add("add", "Renew")
         mo.Remove(SEF)
+        assert.same({ "Renew" }, Names())
+    end)
+
+    it("keeps a name with commas whole among other typed names", function()
+        StubSpellbook({ "Renew", SEF, "Smite" })
+        mo.Add("add", "Renew, storm, earth, and fire , Smite")
+        assert.same({ "Renew", SEF, "Smite" }, Names())
+        mo.Remove("Smite, " .. SEF)
         assert.same({ "Renew" }, Names())
     end)
 end)
@@ -327,6 +345,70 @@ describe("MouseoverMacros sync", function()
             events.Fire("PLAYER_REGEN_ENABLED")
             assert.same({}, character)
         end)
+
+        it("waits for the macro window to close before touching macros", function()
+            local shown, onHide, hooks = true, nil, 0
+            _G.MacroFrame = {
+                IsShown = function() return shown end,
+                HookScript = function(_, event, handler)
+                    assert.equal("OnHide", event)
+                    onHide, hooks = handler, hooks + 1
+                end,
+            }
+            Start()
+            Macro(character, "MO Smite", Body("Smite"))
+            mo.Sync()
+            mo.Sync()
+            assert.same({ "MO Smite" }, Names(character))
+            assert.is_true(Said("the macro window is open, macros sync when you close it"))
+            assert.equal(1, hooks)
+            shown = false
+            onHide()
+            assert.same({}, character)
+            -- Closing it again without a sync waiting changes nothing.
+            Macro(character, "MO Smite", Body("Smite"))
+            onHide()
+            assert.same({ "MO Smite" }, Names(character))
+        end)
+
+        it("still waits for the macro window when combat ends first", function()
+            local shown, onHide = true, nil
+            _G.MacroFrame = { IsShown = function() return shown end, HookScript = function(_, _, fn) onHide = fn end }
+            Start()
+            Macro(character, "MO Smite", Body("Smite"))
+            inCombat = true
+            mo.Sync()
+            inCombat = false
+            events.Fire("PLAYER_REGEN_ENABLED")
+            assert.same({ "MO Smite" }, Names(character))
+            shown = false
+            onHide()
+            assert.same({}, character)
+        end)
+    end)
+
+    describe("a client that lacks functions", function()
+        for _, missing in ipairs(MACRO_GLOBALS) do
+            it("is unsupported and leaves the saved list alone without " .. missing, function()
+                _G[missing] = nil
+                local saved = { spells = { PRIEST = { "Renew" } } }
+                assert.equal("unsupported", addon.InitMouseover(saved))
+                assert.same({ spells = { PRIEST = { "Renew" } } }, saved)
+                assert.same({}, events.registered)
+                events.Fire("PLAYER_LOGIN")
+                assert.same({}, addon.messages)
+            end)
+        end
+
+        it("starts without the spell functions and doesn't claim a spell is unknown", function()
+            for _, api in ipairs({ {}, false }) do
+                _G.C_Spell = api or nil
+                assert.is_nil(addon.InitMouseover({}))
+                addon.Mouseover.Add("add", "Fireblast")
+                assert.equal("Fireblast", addon.Mouseover.GetList()[1].name)
+                assert.is_false(Said("Fireblast: not in your spellbook (other spec?), saved anyway"))
+            end
+        end)
     end)
 
     describe("prune", function()
@@ -387,6 +469,27 @@ describe("MouseoverMacros sync", function()
         end)
     end)
 
+    describe("list and help commands", function()
+        it("say when the list is empty", function()
+            Start()
+            addon.HandleMouseoverCommand("list", "")
+            assert.is_true(Said("empty. /espiutils mouseover add Spell One, Spell Two"))
+        end)
+
+        it("list each spell with its kind", function()
+            Start("Renew", "Smite")
+            mo.GetList()[2].kind = "harm"
+            addon.HandleMouseoverCommand("list", "")
+            assert.same({ "Renew (friendly)", "Smite (hostile)" }, addon.messages)
+        end)
+
+        it("print the help for an unknown word", function()
+            Start()
+            addon.HandleMouseoverCommand("bogus", "")
+            assert.is_true(Said("/espiutils mouseover list - show this class's list"))
+        end)
+    end)
+
     describe("long names", function()
         local E = "\195\169" -- e with an acute accent, 2 bytes
 
@@ -435,6 +538,67 @@ describe("MouseoverMacros sync", function()
             mo.Add("add", "Abcdefghijklm two")
             assert.equal(1, #mo.GetList())
             assert.is_true(Said("Abcdefghijklm two: macro name same as Abcdefghijklm one after truncation, skipped"))
+        end)
+    end)
+
+    describe("damaged saved list", function()
+        -- Loads list as this class's saved spells. It must stay the saved table.
+        local function Load(list)
+            local settings = { spells = { PRIEST = list } }
+            addon.InitMouseover(settings)
+            mo = addon.Mouseover
+            assert.equal(list, settings.spells.PRIEST)
+            assert.equal(list, mo.GetList())
+            return list
+        end
+
+        it("turns a plain text entry into a friendly spell", function()
+            assert.same({ { name = "Renew", kind = "help" }, { name = "Smite", kind = "harm" } },
+                Load({ " Renew ", { name = "Smite", kind = "harm" } }))
+            events.Fire("PLAYER_LOGIN")
+            assert.same({ "MO Renew", "MO Smite" }, Names(character))
+        end)
+
+        it("drops entries without a usable name, and syncs the rest at login", function()
+            assert.same({ { name = "Renew", kind = "help" } }, Load({
+                { kind = "harm" }, { name = "", kind = "help" }, { name = " \t", kind = "help" },
+                { name = 5, kind = "help" }, { name = {}, kind = "help" }, "", "  ", 7, true,
+                { name = "Renew", kind = "help" },
+            }))
+            events.Fire("PLAYER_LOGIN")
+            assert.same({ "MO Renew" }, Names(character))
+        end)
+
+        it("keeps the entries past a hole, in order", function()
+            assert.same({ { name = "Renew", kind = "help" }, { name = "Smite", kind = "harm" },
+                { name = "Regrowth", kind = "help" } },
+                Load({ [1] = { name = "Renew", kind = "help" }, [40] = "Regrowth",
+                    [7] = { name = "Smite", kind = "harm" } }))
+        end)
+
+        it("makes an unknown or missing kind friendly", function()
+            assert.same({ { name = "Renew", kind = "help" }, { name = "Smite", kind = "help" },
+                { name = "Regrowth", kind = "help" } },
+                Load({ { name = "Renew", kind = "both" }, { name = "Smite" }, { name = "Regrowth", kind = {} } }))
+        end)
+
+        it("leaves a good list unchanged, with the same entries", function()
+            local function Good()
+                return { { name = "Smite", kind = "harm" }, { name = SEF, kind = "help" },
+                    { name = "Renew", kind = "help", extra = 1 } }
+            end
+            local list = Good()
+            local first, second, third = list[1], list[2], list[3]
+            assert.same(Good(), Load(list))
+            assert.equal(first, list[1])
+            assert.equal(second, list[2])
+            assert.equal(third, list[3])
+        end)
+
+        it("leaves the other classes' lists alone", function()
+            local settings = { spells = { PRIEST = {}, MAGE = { "Polymorph", { kind = "harm" } } } }
+            addon.InitMouseover(settings)
+            assert.same({ "Polymorph", { kind = "harm" } }, settings.spells.MAGE)
         end)
     end)
 

@@ -195,6 +195,21 @@ function EspiUtils.BagTooltipMatches(bag, slot, test)
     return false
 end
 
+-- Whether everything an item's tooltip shows has loaded. A tooltip can have its name before its
+-- "Use:" text, which comes from the item's spell. Asks for what is missing. True where the client
+-- can't say.
+local function TooltipDataLoaded(itemID)
+    if C_Item and C_Item.IsItemDataCachedByID and not C_Item.IsItemDataCachedByID(itemID) then
+        if C_Item.RequestLoadItemDataByID then C_Item.RequestLoadItemDataByID(itemID) end
+        return false
+    end
+    if not (C_Item and C_Item.GetItemSpell and C_Spell and C_Spell.IsSpellDataCached) then return true end
+    local _, spellID = C_Item.GetItemSpell(itemID)
+    if not spellID or C_Spell.IsSpellDataCached(spellID) then return true end
+    if C_Spell.RequestLoadSpellData then C_Spell.RequestLoadSpellData(spellID) end
+    return false
+end
+
 -- Returns fn(bag, slot, itemID): BagTooltipMatches remembered per item, so each item's tooltip is
 -- read once per session. nil while the item's data hasn't loaded (ask again later). withoutAPI: the
 -- answer on clients without the tooltip API.
@@ -204,6 +219,8 @@ function EspiUtils.ItemTooltipTest(test, withoutAPI)
         if known[itemID] == nil then
             local matches, noAPI = EspiUtils.BagTooltipMatches(bag, slot, test)
             if noAPI then return withoutAPI end
+            -- A match is certain; no match only counts once the whole tooltip is there.
+            if matches == false and not TooltipDataLoaded(itemID) then return nil end
             known[itemID] = matches
         end
         return known[itemID]

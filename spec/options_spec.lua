@@ -69,7 +69,8 @@ describe("settings pages", function()
 
     before_each(function()
         restore = helpers.SaveGlobals({ "CreateFrame", "InCombatLockdown", "Settings", "GetCursorPosition", "geterrorhandler",
-            "strtrim", "UIParent", "UISpecialFrames", "C_Timer", "GetTime", "GetServerTime", "CopyTable" })
+            "strtrim", "UIParent", "UISpecialFrames", "C_Timer", "GetTime", "GetServerTime", "CopyTable",
+            "ChatFrameUtil", "ChatEdit_InsertLink", "hooksecurefunc" })
         _G.geterrorhandler = function() return error end
         ui, pages, opened, inCombat = PageUI(), {}, {}, false
         _G.CreateFrame = ui.CreateFrame
@@ -590,11 +591,40 @@ describe("settings pages", function()
         assert.same({ top = { 1, 2 }, bottom = {} }, order)
     end)
 
+    it("turns a Bag Rules group on and off with the checkbox on its row", function()
+        local db = { order = { top = { 1, 2 }, bottom = {} }, junk = true }
+        addon.Bags = {
+            Sides = { "top", "bottom" },
+            Sections = { { name = "Junk", setting = "junk" }, { name = "Other" } },
+            GetSettings = function() return db end,
+            Set = function(key, on) db[key] = on and true or false end,
+        }
+        addon.ready.bags = true
+        addon.InitializeOptions()
+        pages["Bag Rules"]:Fire("OnShow")
+        local rows = {}
+        for _, w in ipairs(ui.created) do
+            if w.section then rows[w.section] = w end
+        end
+        assert.is_nil(rows[2].check)
+        local check = rows[1].check
+        assert.is_true(check:GetChecked())
+        check:SetChecked(false)
+        check:Fire("OnClick")
+        assert.is_false(db.junk)
+        db.junk = true
+        addon.RefreshOptions()
+        assert.is_true(check:GetChecked())
+    end)
+
     describe("Mouseover Macros", function()
         local spells
 
         before_each(function()
             _G.strtrim = helpers.Strtrim
+            _G.ChatFrameUtil = { InsertLink = function() return false end }
+            _G.ChatEdit_InsertLink = nil
+            _G.hooksecurefunc = helpers.HookSecureFunc
             spells = {}
             local function Find(name)
                 for i, e in ipairs(spells) do
@@ -632,6 +662,38 @@ describe("settings pages", function()
             end
             return shown
         end
+
+        it("puts a spell shift-clicked in the spellbook into the focused box", function()
+            local box = ui.Find({ kind = "EditBox" })[1]
+            local function Insert(link) _G.ChatFrameUtil.InsertLink(link) end
+            local heal = "|cff71d5ff|Hspell:2050:0|h[Heal]|h|r"
+            Insert(heal)
+            assert.equal("", box:GetText()) -- no focus: the link was meant for the chat
+            box:SetFocus()
+            Insert(heal)
+            assert.equal("Heal", box:GetText())
+            Insert("|cff71d5ff|Hspell:585:0|h[Smite]|h|r")
+            assert.equal("Heal, Smite", box:GetText())
+            Insert("|cffffffff|Hitem:117::|h[Tough Jerky]|h|r")
+            assert.equal("Heal, Smite", box:GetText())
+            box:SetText("Heal, ")
+            Insert(heal)
+            assert.equal("Heal, Heal", box:GetText())
+        end)
+
+        it("takes shift-clicked spells on a client with only the old link function", function()
+            local hooks = {}
+            _G.ChatFrameUtil = nil
+            _G.ChatEdit_InsertLink = function() return false end
+            _G.hooksecurefunc = function(name, hook) hooks[name] = hook end
+            addon.InitializeOptions()
+            pages["Mouseover Macros"]:Fire("OnShow")
+            local boxes = ui.Find({ kind = "EditBox" })
+            local box = boxes[#boxes]
+            box:SetFocus()
+            hooks.ChatEdit_InsertLink("|cff71d5ff|Hspell:2050:0|h[Heal]|h|r")
+            assert.equal("Heal", box:GetText())
+        end)
 
         it("adds, switches and removes spells", function()
             local box = ui.Find({ kind = "EditBox" })[1]
@@ -684,6 +746,94 @@ describe("settings pages", function()
             assert.is_false(picker:IsShown())
         end)
     end)
+end)
+
+-- The real modules, dispatcher and settings pages together, with none of the modules' game functions.
+describe("modules on a client without their functions", function()
+    local restore, addon, ui, registered
+
+    local LACKS = "this client lacks the game functions "
+    local MODULES = {
+        { key = "food", page = "Food Reminder", title = "The food reminder is", needs = "it needs.",
+            commands = { "food", "food on", "food status", "food test" } },
+        { key = "rebuff", page = "Class Rebuff", title = "Rebuff reminders are", needs = "they need.",
+            commands = { "rebuff", "rebuff on", "rebuff status", "rebuff test" } },
+        { key = "quests", page = "Quest Tracker", title = "Quest sort is", needs = "it needs.",
+            commands = { "quests", "quests on", "quests sort", "quests keepeasy", "quests status" } },
+        { key = "materials", page = "Raw Materials", title = "Materials are", needs = "they need.",
+            commands = { "mats", "mats on", "mats list", "mats status", "mats copy" } },
+        { key = "mouseover", page = "Mouseover Macros", title = "Mouseover Macros is", needs = "it needs.",
+            commands = { "mouseover", "mouseover add Renew", "mo sync" } },
+    }
+
+    before_each(function()
+        restore = helpers.SaveGlobals({ "CreateFrame", "Settings", "geterrorhandler", "Enum", "SlashCmdList",
+            "strtrim", "CopyTable", "EspiUtilsDB", "EspiUtilsAccountDB", "SLASH_ESPIUTILS1", "SLASH_ESPIUTILS2",
+            "SLASH_ESPIUTILS_BAGS1", "SLASH_ESPIUTILS_BAGS2", "SLASH_ESPIUTILS_MO1", "SLASH_ESPIUTILS_MO2",
+            "EspiUtils_OnCompartmentClick", "EspiUtils_OnCompartmentEnter", "EspiUtils_OnCompartmentLeave",
+            "C_Spell", "C_UnitAuras", "C_QuestLog", "C_PlayerInfo", "C_TradeSkillUI", "GetNumMacros" })
+        for _, name in ipairs({ "Settings", "EspiUtilsDB", "EspiUtilsAccountDB", "C_Spell", "C_UnitAuras",
+            "C_QuestLog", "C_PlayerInfo", "C_TradeSkillUI", "GetNumMacros" }) do
+            _G[name] = nil
+        end
+        _G.geterrorhandler = function() return error end
+        _G.Enum, _G.SlashCmdList, _G.strtrim = {}, {}, helpers.Strtrim
+        _G.CopyTable = helpers.CopyTable
+        ui = PageUI()
+        -- ui frames plus the event methods; registered lists what was listened for.
+        registered = {}
+        _G.CreateFrame = function(...)
+            local frame = ui.CreateFrame(...)
+            function frame:RegisterEvent(event) registered[#registered + 1] = event end
+            frame.RegisterUnitEvent = frame.RegisterEvent
+            function frame:UnregisterEvent() end
+            return frame
+        end
+
+        local visibility = {} -- what the reminders gave the banner
+        local function Nothing() end
+        addon = helpers.FakeAddon({
+            PlayerClass = "PRIEST",
+            Banner = { Init = Nothing, OnVisibilityChanged = function(fn) visibility[#visibility + 1] = fn end },
+            InitializeTimedReminders = Nothing, InitializeCustomReminders = Nothing, InitBagRules = Nothing,
+            InitializeBewsh = Nothing, InitMinimapButton = Nothing, BuildBagsPage = Nothing,
+        })
+        assert(loadfile("Reminder.lua"))("EspiUtils", addon)
+        for _, file in ipairs({ "Food.lua", "ClassBuffs.lua", "QuestSort.lua" }) do
+            assert(loadfile(file))("EspiUtils", addon)
+        end
+        helpers.LoadMaterials(addon)
+        assert(loadfile("MouseoverMacros.lua"))("EspiUtils", addon)
+        LoadOptions(addon)
+        assert(loadfile("EspiUtils.lua"))("EspiUtils", addon)
+        local loader = ui.created[#ui.created]
+        loader:Fire("OnEvent", "ADDON_LOADED", "EspiUtils")
+        for _, fn in ipairs(visibility) do fn("PLAYER_ENTERING_WORLD", true) end
+    end)
+    after_each(function() restore() end)
+
+    it("prints nothing at login and listens for no game events", function()
+        assert.same({}, addon.messages)
+        assert.same({ "ADDON_LOADED" }, registered)
+        assert.is_true(addon.ready.options)
+    end)
+
+    for _, module in ipairs(MODULES) do
+        it("gives one message for every command and on the page: " .. module.key, function()
+            for _, command in ipairs(module.commands) do
+                addon.messages[1] = nil
+                _G.SlashCmdList.ESPIUTILS(command)
+                assert.same({ module.title .. " off: " .. LACKS .. module.needs }, addon.messages, command)
+            end
+            local before = #ui.created
+            ui.Find({ name = module.page })[1]:Fire("OnShow")
+            local texts = {}
+            for i = before + 1, #ui.created do
+                if ui.created[i].kind == "FontString" then texts[#texts + 1] = ui.created[i].text end
+            end
+            assert.same({ module.page, "|cffff6060Off:|r " .. LACKS .. module.needs }, texts)
+        end)
+    end
 end)
 
 describe("a settings file that failed to load", function()

@@ -73,6 +73,23 @@ describe("Reminder", function()
         return addon.NewBuffReminderAPI(o), o, settings
     end
 
+    describe("Load", function()
+        it("replaces values of the wrong type with the default", function()
+            local api = NewAPI()
+            for _, bad in ipairs({ "yes", -1, {} }) do
+                local saved = { enabled = bad, hideResting = bad, lead = bad }
+                api.Load(saved)
+                assert.same(DEFAULTS, saved)
+            end
+        end)
+
+        it("leaves good values unchanged", function()
+            local saved = { enabled = false, hideResting = false, lead = 0 }
+            NewAPI().Load(saved)
+            assert.same({ enabled = false, hideResting = false, lead = 0 }, saved)
+        end)
+    end)
+
     describe("General", function()
         local store, refreshes
 
@@ -381,7 +398,7 @@ describe("Reminder", function()
         it("refuses a preview the banner or module blocks", function()
             w.canPreview = false
             assert.is_false(api.Preview())
-            local blocked = NewAPI({ canPreview = function() return false end })
+            local blocked = NewAPI({ ready = function() return false end })
             w.canPreview = true
             assert.is_false(blocked.Preview())
             assert.equals(0, #w.pushes)

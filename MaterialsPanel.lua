@@ -4,8 +4,11 @@
 --
 -- model = {
 --     List        = function() -> the craft list, { { recipeID, count, name }, ... },
+--     Entry       = function(recipeID) -> its entry in the craft list, or nil,
 --     EntryName   = function(entry) -> name shown for a list entry,
---     SetCount    = function(i, count), Remove = function(i), Clear = function(),
+--     SetCount    = function(recipeID, count), Remove = function(recipeID): these do nothing
+--                   when the recipe is no longer listed,
+--     Clear       = function(),
 --     AddSelected = function(): adds the selected recipe at the Create box count,
 --     Copy        = function(): opens the shopping list to copy,
 --     Rendered    = function(): called after each render, so an open copy window keeps up,
@@ -34,6 +37,7 @@ local model                 -- set by Attach
 local panel, toggle
 local body                  -- holds everything below the craft list, and moves as that grows
 local listRows              -- pool of the craft list rows, filled in below
+local shownRecipes = {}     -- recipeID each craft list row shows, by row index
 local lastCount             -- Create box count at the last render
 local listChanged = false   -- the craft list changed since the last render
 
@@ -45,12 +49,20 @@ local function CraftCount()
     return math.max(1, tonumber(value) or 1)
 end
 
--- A count box being typed in commits now, while its row index still points at its entry:
--- clicking a button doesn't take the focus away, removing an entry shifts the rows, and a
+-- A count box being typed in commits now: clicking a button doesn't take the focus away, and a
 -- focused box would later write its old text over a changed count.
 local function CommitFocusedBox()
     for _, row in ipairs(listRows) do
         if row.box:HasFocus() then row.box:ClearFocus() end
+    end
+end
+
+-- Before a render: a focused box whose row is about to show another recipe, or none, commits
+-- while the row still stands for the recipe the count was typed for.
+local function CommitMovedBox(list)
+    for i, row in ipairs(listRows) do
+        local recipeID = list[i] and list[i].recipeID
+        if row.box:HasFocus() and shownRecipes[i] ~= recipeID then row.box:ClearFocus() end
     end
 end
 
@@ -93,25 +105,26 @@ local rows = EspiUtils.NewPool(function(i)
 end, SetRowShown)
 
 -- Typed count: a whole number >= 1 is kept, anything else puts the saved count back.
-local function CommitBox(box, i)
-    local entry = model.List()[i]
+local function CommitBox(box, recipeID)
+    local entry = model.Entry(recipeID)
     if not entry then return end
     local value = tonumber(box:GetText())
     if value and value >= 1 then
-        model.SetCount(i, value)
+        model.SetCount(recipeID, value)
     else
         box:SetText(entry.count)
     end
 end
 
-local function StepButtonClick(i, sign)
+local function StepButtonClick(recipeID, sign)
     CommitFocusedBox()
-    local entry = model.List()[i]
+    local entry = model.Entry(recipeID)
     if not entry then return end
-    model.SetCount(i, entry.count + sign * (IsShiftKeyDown() and SHIFT_STEP or 1))
+    model.SetCount(recipeID, entry.count + sign * (IsShiftKeyDown() and SHIFT_STEP or 1))
 end
 
--- Craft list row i: name, -, count box, +, x. Rows keep their index; the list reuses them.
+-- Craft list row i: name, -, count box, +, x. Rows keep their index; the list reuses them, so
+-- they act on the recipe they show (shownRecipes), not on the entry at their index.
 listRows = EspiUtils.NewPool(function(i)
     local row = {}
     local y = LIST_TOP - (i - 1) * LIST_ROW_HEIGHT
@@ -121,25 +134,25 @@ listRows = EspiUtils.NewPool(function(i)
     row.name:SetPoint("TOPLEFT", 10, y - 3)
     row.minus = NewButton("-", 22)
     row.minus:SetPoint("TOPLEFT", 196, y)
-    row.minus:SetScript("OnClick", function() StepButtonClick(i, -1) end)
+    row.minus:SetScript("OnClick", function() StepButtonClick(shownRecipes[i], -1) end)
     row.box = EspiUtils.NewEditBox(panel, 34, 18)
     row.box:SetPoint("TOPLEFT", 228, y)
     row.box:SetNumeric(true)
     row.box:SetMaxLetters(#tostring(Core.MAX_COUNT))
     row.box:SetJustifyH("CENTER")
     row.box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-    row.box:SetScript("OnEditFocusLost", function(self) CommitBox(self, i) end)
+    row.box:SetScript("OnEditFocusLost", function(self) CommitBox(self, shownRecipes[i]) end)
     row.box:SetScript("OnEscapePressed", function(self)
-        local entry = model.List()[i]
+        local entry = model.Entry(shownRecipes[i])
         if entry then self:SetText(entry.count) end
         self:ClearFocus()
     end)
     row.plus = NewButton("+", 22)
     row.plus:SetPoint("TOPLEFT", 268, y)
-    row.plus:SetScript("OnClick", function() StepButtonClick(i, 1) end)
+    row.plus:SetScript("OnClick", function() StepButtonClick(shownRecipes[i], 1) end)
     row.remove = NewButton("x", 22)
     row.remove:SetPoint("TOPLEFT", 294, y)
-    row.remove:SetScript("OnClick", function() model.Remove(i) end)
+    row.remove:SetScript("OnClick", function() model.Remove(shownRecipes[i]) end)
     EspiUtils.SetTooltip(row.minus, function() return "Fewer", "Shift-click for " .. SHIFT_STEP .. " fewer." end)
     EspiUtils.SetTooltip(row.plus, function() return "More", "Shift-click for " .. SHIFT_STEP .. " more." end)
     EspiUtils.SetTooltip(row.remove, function() return "Remove", "Takes this recipe off the craft list." end)
@@ -162,9 +175,11 @@ local function RenderList(list, result)
     for _, entry in ipairs(result and result.entries or {}) do readable[entry.recipeID] = true end
     -- Only the unused ones: hiding a count box takes the focus from someone typing in it.
     listRows:HideFrom(#list + 1)
+    shownRecipes = {}
     local y = LIST_TOP
     for i, entry in ipairs(list) do
         local row = listRows:Get(i)
+        shownRecipes[i] = entry.recipeID
         local name = model.EntryName(entry)
         row.name:SetText(readable[entry.recipeID] and name or ("|cff999999" .. name .. "|r"))
         if not row.box:HasFocus() then row.box:SetText(entry.count) end
@@ -226,8 +241,9 @@ end
 local function RenderPanel()
     -- Not IsShown: that stays true while the professions window is closed. OnShow refreshes.
     if not panel:IsVisible() then return end
-    listChanged = false
     local list = model.List()
+    CommitMovedBox(list) -- may change a count, so before anything reads the list
+    listChanged = false
     local listed = #list > 0
     lastCount = CraftCount()
     local result = model.Breakdown(lastCount)
@@ -247,8 +263,8 @@ local function RenderPanel()
 end
 
 local Refresh = EspiUtils.Debounce(function()
-    -- PLAYER_REGEN_ENABLED refreshes again. A changed list can't wait: a row's buttons act on
-    -- the entry now at its index, not the one it still shows.
+    -- PLAYER_REGEN_ENABLED refreshes again. A changed list can't wait: the rows would show old
+    -- counts and removed recipes, whose buttons do nothing.
     if InCombatLockdown() and not listChanged then return end
     RenderPanel()
 end, 0.1)
@@ -266,8 +282,8 @@ local function UpdateShown(enabled)
 end
 
 -- Builds the panel beside ProfessionsFrame, once. form is the crafting page's SchematicForm.
--- Returns { Refresh, ListChanged, UpdateShown, CommitFocusedBox }: for a change to the list, call
--- CommitFocusedBox before it (not for a count alone) and ListChanged after it.
+-- Returns { Refresh, ListChanged, UpdateShown, CommitFocusedBox }: call CommitFocusedBox before
+-- adding to or clearing the list, and ListChanged after every change to it.
 local function Attach(form, source)
     model = source
     local frame = _G.ProfessionsFrame

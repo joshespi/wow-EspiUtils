@@ -22,7 +22,7 @@ local DeepCopy = helpers.CopyTable
 
 describe("EspiUtils.lua", function()
     local restore, realXpcall
-    local addon, frame, calls, ran, errors, enabled, failing, onInit
+    local addon, frame, calls, ran, errors, enabled, failing, unsupported, onInit
 
     before_each(function()
         restore = helpers.SaveGlobals(GLOBALS)
@@ -30,7 +30,7 @@ describe("EspiUtils.lua", function()
         for _, name in ipairs(GLOBALS) do
             if name ~= "xpcall" then _G[name] = nil end
         end
-        enabled, failing, onInit = {}, {}, {}
+        enabled, failing, unsupported, onInit = {}, {}, {}, {}
         _G.C_AddOns = {
             DoesAddOnExist = function() return true end,
             GetAddOnEnableState = function(name) return enabled[name] and 2 or 0 end,
@@ -56,6 +56,7 @@ describe("EspiUtils.lua", function()
             ran[#ran + 1] = { name = name, args = { ... }, count = select("#", ...) }
             if onInit[name] then onInit[name](...) end
             if failing[name] then error(name .. " broke") end
+            if unsupported[name] then return "unsupported" end
         end
     end
 
@@ -711,6 +712,30 @@ describe("EspiUtils.lua", function()
             it("say why instead of running their command: " .. name, function()
                 failing[name] = true
                 Load()
+                local made, printed = Slash("ESPIUTILS", off[1])
+                assert.are.same({}, made)
+                assert.are.same({ off[2] }, printed)
+            end)
+        end
+
+        local LACKS = "this client lacks the game functions "
+        local UNSUPPORTED = {
+            food = { "food status", "The food reminder is off: " .. LACKS .. "it needs." },
+            rebuff = { "rebuff on", "Rebuff reminders are off: " .. LACKS .. "they need." },
+            quests = { "quests sort", "Quest sort is off: " .. LACKS .. "it needs." },
+            materials = { "mats on", "Materials are off: " .. LACKS .. "they need." },
+            mouseover = { "mouseover list", "Mouseover Macros is off: " .. LACKS .. "it needs." },
+        }
+
+        for name, off in pairs(UNSUPPORTED) do
+            it("say the client is unsupported, not that they failed: " .. name, function()
+                unsupported[name] = true
+                Load()
+                assert.are.same(INIT_ORDER, RanNames())
+                assert.are.same({}, addon.messages) -- nothing at login
+                assert.are.same({}, errors)
+                assert.are.equal("unsupported", addon.offReason[name])
+                assert.is_nil(addon.ready[name])
                 local made, printed = Slash("ESPIUTILS", off[1])
                 assert.are.same({}, made)
                 assert.are.same({ off[2] }, printed)

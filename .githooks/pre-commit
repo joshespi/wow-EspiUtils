@@ -1,22 +1,54 @@
 #!/bin/sh
-# Runs luacheck before each commit, same version as CI (.github/workflows/lint.yml).
+# Runs luacheck and the specs before each commit, same versions as CI (.github/workflows/lint.yml).
 # Enable once per clone:  git config core.hooksPath .githooks
 # Skip in a pinch:        git commit --no-verify
 
-# Only lint when Lua files or the lint config are staged.
-git diff --cached --name-only --diff-filter=ACMR | grep -qE '\.lua$|^\.luacheckrc$' || exit 0
+# Only check when Lua files or the lint or spec config are staged.
+git diff --cached --name-only --diff-filter=ACMR | grep -qE '\.lua$|^\.luacheckrc$|^\.busted$' || exit 0
 
 root=$(git rev-parse --show-toplevel)
+tmp=$(mktemp -d) || exit 1
+pids=
+trap 'rm -rf "$tmp"' EXIT
+trap 'kill $pids 2>/dev/null; exit 130' HUP INT TERM
 
-if command -v luacheck >/dev/null 2>&1; then
-    (cd "$root" && luacheck .)
-elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-    MSYS_NO_PATHCONV=1 docker run --rm -v "$root:/data" -w /data \
-        ghcr.io/lunarmodules/luacheck:v1.2.0 .
-else
-    echo "pre-commit: luacheck not found and Docker isn't running; skipping lint." >&2
-    exit 0
-fi
-status=$?
-[ $status -ne 0 ] && echo "pre-commit: luacheck failed (exit $status). Fix the warnings above or commit with --no-verify." >&2
+# Checked once, before the tools start. "docker info" is much slower.
+has_docker=
+if command -v docker >/dev/null 2>&1 && docker version >/dev/null 2>&1; then has_docker=1; fi
+
+# start <tool> <image> <argument>: runs the local tool, or else its Docker image,
+# in the background with its output in $tmp/<tool>. Fails if neither is available.
+start() {
+    if command -v "$1" >/dev/null 2>&1; then
+        (cd "$root" && exec "$1" "$3") >"$tmp/$1" 2>&1 &
+    elif [ -n "$has_docker" ]; then
+        MSYS_NO_PATHCONV=1 docker run --rm -v "$root:/data:ro" -w /data \
+            "$2" "$3" >"$tmp/$1" 2>&1 &
+    else
+        echo "pre-commit: $1 not found and Docker isn't running; skipping it." >&2
+        return 1
+    fi
+    pids="$pids $!"
+}
+
+# finish <tool> <pid>: waits for the tool. On failure, prints its output in one block.
+finish() {
+    wait "$2"
+    code=$?
+    if [ $code -ne 0 ]; then
+        cat "$tmp/$1"
+        echo "pre-commit: $1 failed (exit $code). Fix the problems above or commit with --no-verify." >&2
+        status=1
+    fi
+}
+
+lint_pid=
+spec_pid=
+start luacheck ghcr.io/lunarmodules/luacheck:v1.2.0 . && lint_pid=$!
+start busted ghcr.io/lunarmodules/busted:v2.2.0 spec && spec_pid=$!
+
+status=0
+# The spec output is long, so lint goes last where it can't get buried.
+[ -n "$spec_pid" ] && finish busted "$spec_pid"
+[ -n "$lint_pid" ] && finish luacheck "$lint_pid"
 exit $status

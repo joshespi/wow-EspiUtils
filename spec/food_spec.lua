@@ -12,7 +12,7 @@ local COUNTDOWN_DELAY = 7
 
 local GLOBALS = {
     "CreateFrame", "C_Timer", "IsResting", "Enum", "C_Spell", "C_UnitAuras", "C_Container", "C_Item",
-    "GetTime", "UnitOnTaxi", "IsSwimming", "IsPlayerInWorld",
+    "GetTime", "UnitOnTaxi", "IsSwimming", "IsPlayerInWorld", "UnitLevel",
 }
 
 describe("Food Evaluate", function()
@@ -219,6 +219,54 @@ describe("Food Evaluate", function()
             assert.is_nil(delay)
         end)
 
+        describe("food with a required level", function()
+            local required -- item ID -> level; nil: the item hasn't loaded
+
+            before_each(function()
+                Missing()
+                required = { [12345] = 20 }
+                _G.UnitLevel = function() return 19 end
+                _G.C_Item.GetItemInfo = function(id)
+                    if required[id] then return "Food " .. id, nil, nil, nil, required[id] end
+                end
+            end)
+
+            it("is ignored below that level", function()
+                local text, _, delay = options.evaluate()
+                assert.is_nil(text)
+                assert.is_nil(delay)
+            end)
+
+            it("counts at exactly that level", function()
+                required[12345] = 19
+                assert.are.equal("Food buff missing", (options.evaluate()))
+            end)
+
+            it("is passed over for food the player can eat", function()
+                food.NumSlots = function() return 2 end
+                _G.C_Container.GetContainerItemID = function(_, slot) return slot end
+                required = { [1] = 20, [2] = 5 }
+                local _, _, _, action = options.evaluate()
+                assert.are.equal("item:2", action.item)
+            end)
+
+            it("is checked again in 1 second while its data hasn't loaded", function()
+                required = {}
+                local text, _, delay = options.evaluate()
+                assert.is_nil(text)
+                assert.are.equal(1, delay)
+                required[12345] = 5
+                assert.are.equal("Food buff missing", (options.evaluate()))
+            end)
+
+            it("counts once the player levels up, even if UnitLevel lags behind", function()
+                assert.is_nil((options.evaluate()))
+                events.Fire("PLAYER_LEVEL_UP", 20)
+                clock.Advance(0.5)
+                assert.same({ "Food buff missing" }, pushed)
+            end)
+        end)
+
         it("shows nothing when there is no food in the bags", function()
             aura = nil
             bagItem = nil
@@ -230,17 +278,30 @@ describe("Food Evaluate", function()
     end)
 
     describe("InitializeFood", function()
+        it("resets saved values of the wrong type and leaves good ones unchanged", function()
+            local bad = { enabled = "yes", hideResting = 1, lead = "soon" }
+            food.InitializeFood(bad)
+            assert.same({ enabled = true, hideResting = true, lead = 60 }, bad)
+            local good = { enabled = false, hideResting = false, lead = 30 }
+            food.InitializeFood(good)
+            assert.same({ enabled = false, hideResting = false, lead = 30 }, good)
+        end)
+
+        it("returns nothing when the client has what it needs", function()
+            assert.is_nil(food.InitializeFood({}))
+        end)
+
         it("registers its events, then asks for the Well Fed name", function()
             assert.same({ "UNIT_AURA", "PLAYER_UPDATE_RESTING", "ADDON_RESTRICTION_STATE_CHANGED",
                 "SPELL_DATA_LOAD_RESULT", "BAG_UPDATE_DELAYED", "PLAYER_CONTROL_LOST",
-                "PLAYER_CONTROL_GAINED", "request" }, events.registered)
+                "PLAYER_CONTROL_GAINED", "PLAYER_LEVEL_UP", "request" }, events.registered)
         end)
 
         it("loads the settings but registers nothing without the aura API", function()
             _G.C_UnitAuras = nil
             events.registered = {}
             local store = {}
-            food.InitializeFood(food.SubTable(store, "food"))
+            assert.equal("unsupported", food.InitializeFood(food.SubTable(store, "food")))
             assert.same({ enabled = true, hideResting = true, lead = 60 }, store.food)
             assert.same({}, events.registered)
         end)
@@ -308,7 +369,7 @@ describe("Food Evaluate", function()
             Missing()
             addon.InitializeFood({})
             assert.same({ "UNIT_AURA", "PLAYER_UPDATE_RESTING", "SPELL_DATA_LOAD_RESULT", "BAG_UPDATE_DELAYED",
-                "PLAYER_CONTROL_LOST", "PLAYER_CONTROL_GAINED", "request" }, events.registered)
+                "PLAYER_CONTROL_LOST", "PLAYER_CONTROL_GAINED", "PLAYER_LEVEL_UP", "request" }, events.registered)
             assert.same({ "Food buff missing" }, pushed)
         end)
     end)

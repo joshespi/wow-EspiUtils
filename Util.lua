@@ -2,15 +2,15 @@
 -- specs load this file as is (Debounce needs C_Timer only when its request runs).
 local _, EspiUtils = ...
 
--- Fills keys missing from db. opts (optional):
+-- Fills keys missing from db, and resets values whose type differs from the default's (hand-edited
+-- saves). opts (optional):
 --   overwrite: reset every key to its default.
---   typed: also reset values whose type differs from the default's (hand-edited saves).
 --   valid: { key = fn(value) }; a key whose value fails its fn is reset to the default too.
 function EspiUtils.ApplyDefaults(db, defaults, opts)
-    local overwrite, typed, valid
-    if opts then overwrite, typed, valid = opts.overwrite, opts.typed, opts.valid end
+    local overwrite, valid
+    if opts then overwrite, valid = opts.overwrite, opts.valid end
     for k, v in pairs(defaults) do
-        if overwrite or db[k] == nil or (typed and type(db[k]) ~= type(v))
+        if overwrite or type(db[k]) ~= type(v)
             or (valid and valid[k] and not valid[k](db[k])) then
             db[k] = v
         end
@@ -21,6 +21,21 @@ end
 function EspiUtils.SubTable(store, key)
     if type(store[key]) ~= "table" then store[key] = {} end
     return store[key]
+end
+
+-- Repairs a saved list in place, keeping its order: runs clean(value) on everything under a number
+-- key, past holes too, and keeps what it returns (nil drops the value). Other keys are left alone.
+function EspiUtils.CompactList(list, clean)
+    local keys, kept = {}, {}
+    for key in pairs(list) do
+        if type(key) == "number" then keys[#keys + 1] = key end
+    end
+    table.sort(keys) -- ipairs would stop at a hole
+    for _, key in ipairs(keys) do
+        kept[#kept + 1] = clean(list[key])
+        list[key] = nil
+    end
+    for i, value in ipairs(kept) do list[i] = value end
 end
 
 -- Whether a and b are equal, tables by their contents.

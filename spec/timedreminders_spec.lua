@@ -69,14 +69,14 @@ describe("TimedReminders", function()
         assert.same({ 9 * 60 }, delays)
     end)
 
-    it("a preview leaves the interval alone, right-click included", function()
+    it("a preview hands the alert to the banner and leaves the interval alone", function()
         local preview
-        _G.CopyTable = helpers.CopyTable
         addon.Banner.Preview = function(alert) preview = alert return true end
         addon.InitializeTimedReminders({})
+        local before = #delays
         assert.is_true(addon.Timed.Test("water"))
-        assert.is_nil(preview.onShow)
-        assert.is_nil(preview.onRightClick)
+        assert.equal("water", preview.key)
+        assert.equal(before, #delays)
     end)
 
     it("a disabled reminder no longer pushes others back", function()
@@ -93,6 +93,29 @@ describe("TimedReminders", function()
         local settings = { timedReminders = { water = { minutes = 0 } } }
         addon.InitializeTimedReminders(settings.timedReminders)
         assert.equal(25, settings.timedReminders.water.minutes)
+    end)
+
+    it("resets saved values of the wrong type to the default", function()
+        for _, bad in ipairs({ "yes", 0, {} }) do
+            local store = { water = { enabled = bad, minutes = bad } }
+            local water = store.water
+            addon.InitializeTimedReminders(store)
+            assert.equal(water, store.water)
+            assert.is_true(water.enabled)
+            assert.equal(25, water.minutes)
+        end
+    end)
+
+    it("leaves good saved settings unchanged", function()
+        local function Good()
+            return {
+                posture = { enabled = true, minutes = 10, lastShown = 5000 - 60 },
+                water = { enabled = false, minutes = 180 }, standup = { enabled = false, minutes = 1 },
+            }
+        end
+        local store = Good()
+        addon.InitializeTimedReminders(store)
+        assert.same(Good(), store)
     end)
 
     it("runs its chat commands", function()

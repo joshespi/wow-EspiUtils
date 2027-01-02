@@ -42,6 +42,7 @@ local function Setup(opts)
 
     local gameEvents = helpers.FakeEvents()
     w.fire = gameEvents.Fire
+    w.registered = gameEvents.owner -- by event: the frame that asked for it
     w.clock = helpers.FakeClock()
     _G.C_Timer = w.clock.C_Timer
 
@@ -179,7 +180,7 @@ local function Setup(opts)
     local chunk = assert(loadfile("QuestSort.lua"))
     chunk("EspiUtils", addon)
     w.settings = { questSort = { enabled = opts.enabled or false, order = opts.order or "asc" } }
-    addon.InitializeQuestSort(w.settings.questSort)
+    w.initResult = addon.InitializeQuestSort(w.settings.questSort)
     w.qs = addon.QuestSort
     w.command = function(action, value) addon.HandleQuestSortCommand(action, value or "") end
     w.addon = addon
@@ -730,21 +731,15 @@ describe("QuestSort on a client without the quest API", function()
     after_each(function() if w then w.restore() w = nil end end)
 
     for _, missing in ipairs({ "C_QuestLog", "C_PlayerInfo", "GetNumQuestWatches", "GetInfo", "GetQuestTagInfo" }) do
-        it("does nothing without " .. missing .. ", and says so when asked to sort", function()
+        it("is unsupported and does nothing without " .. missing, function()
             w = Setup({ log = { Q(1, 20), Q(2, 10) }, watches = { 1, 2 }, enabled = true, missing = missing })
+            assert.equal("unsupported", w.initResult)
             assert.equal(0, w.setupMessages)
             assert.equal(0, w.frames) -- no Sort button
-            w.onEvent()
+            assert.same({}, w.registered)
+            w.fire("QUEST_ACCEPTED")
             assert.equal(0, #w.messages)
-            w.qs.SortOnce()
-            assert.same({ "this game client isn't supported." }, w.messages)
-            w.qs.KeepEasy()
-            assert.equal(2, #w.messages)
-            w.reset()
-            w.qs.SetEnabled(true)
-            assert.same({ "this game client isn't supported." }, w.messages)
-            w.qs.SetEnabled(false)
-            assert.equal("off: the tracker keeps its current order.", w.last())
+            assert.is_true(w.qs.GetSettings().enabled) -- kept for a client that can sort
             assert.same({ 1, 2 }, w.watches)
             assert.equal(0, w.calls)
         end)
@@ -1104,5 +1099,28 @@ describe("QuestSort on levelling", function()
         w.combat = false
         w.afterCombat()
         assert.same({ 2, 1 }, w.watches)
+    end)
+end)
+
+describe("QuestSort saved settings", function()
+    local w
+    before_each(function() w = Setup({ log = {}, watches = {} }) end)
+    after_each(function() w.restore() end)
+
+    local function Load(saved)
+        w.addon.InitializeQuestSort(saved)
+        assert.equal(saved, w.qs.GetSettings())
+        return saved
+    end
+
+    it("go back to the default when they hold something else", function()
+        for _, bad in ipairs({ "yes", 1, {} }) do
+            assert.same({ enabled = false, order = "asc" }, Load({ enabled = bad, order = bad }))
+        end
+    end)
+
+    it("come out unchanged when good", function()
+        assert.same({ enabled = true, order = "desc" }, Load({ enabled = true, order = "desc" }))
+        assert.same({ enabled = false, order = "asc" }, Load({ enabled = false, order = "asc" }))
     end)
 end)

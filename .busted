@@ -1,5 +1,6 @@
 return {
     default = {
         lpath = "spec/?.lua",
+        helper = "spec/lua51.lua",
     },
 }

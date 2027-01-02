@@ -18,10 +18,10 @@ read_globals = {
     "IsInRaid", "IsInGroup", "IsInGuild", "SendChatMessage", "GetNumGroupMembers", "UnitExists", "UnitGUID", "UnitIsConnected",
     "UnitIsVisible", "UnitInRange", "UnitIsUnit", "UnitPowerMax", "UnitPowerType", "date", "debugprofilestop", "geterrorhandler",
     "UnitLevel", "UnitIsAFK", "UnitOnTaxi","IsMounted", "IsInInstance", "GetAddOnMetadata",
-    "hooksecurefunc", "issecretvalue", "strtrim", "wipe",
+    "ChatEdit_InsertLink", "hooksecurefunc", "issecretvalue", "strtrim", "wipe",
     "ContainerFrame_GetContainerNumSlots",
     -- frames, mixins and constants
-    "BagItemAutoSortButton", "BankPanel", "ContainerFrameCombinedBags",
+    "BagItemAutoSortButton", "BankPanel", "ChatFrameUtil", "MacroFrame", "ContainerFrameCombinedBags",
     "ContainerFrameSettingsManager", "GameTooltip", "ItemLocation", "Minimap", "SettingsPanel", "TooltipDataProcessor",
     "ProfessionsFrame", "UIParent", "UISpecialFrames", "ITEM_CONJURED",
     "LE_PARTY_CATEGORY_HOME", "LE_PARTY_CATEGORY_INSTANCE",

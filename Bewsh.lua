@@ -123,7 +123,7 @@ end)
 -- store: EspiUtilsAccountDB.bewsh. Anything that is not a boolean falls back to its default.
 function EspiUtils.InitializeBewsh(store)
     settings = store
-    EspiUtils.ApplyDefaults(settings, DEFAULTS, { typed = true })
+    EspiUtils.ApplyDefaults(settings, DEFAULTS)
     events:RegisterEvent("PLAYER_LEVEL_UP")
 end
 

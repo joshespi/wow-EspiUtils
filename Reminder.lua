@@ -114,7 +114,7 @@ end
 -- range falls back to its default.
 function EspiUtils.InitGeneral(store)
     EspiUtils.ApplyDefaults(store, GENERAL_DEFAULTS,
-        { typed = true, valid = { soundChoice = KnownSound, snooze = ValidSnooze } })
+        { valid = { soundChoice = KnownSound, snooze = ValidSnooze } })
     general = store
 end
 
@@ -129,7 +129,6 @@ end
 -- o.evaluate(): the module's state logic, run only when the banner can show it. Returns
 --   text (nil hides the alert), icon (nil: o.icon), delay (seconds until the next check, nil: none)
 --   and action (what a click on the alert does, see Banner.Push; nil: nothing).
--- o.canPreview(): optional extra gate for the preview.
 -- o.previewNote: optional text added to the "preview available" message.
 -- Returns the settings API used by the slash command and the options screen, plus
 -- Update, Hide, RequestUpdate (debounced Update) and OnRestrictionChanged for the module's events,
@@ -247,7 +246,7 @@ function EspiUtils.NewBuffReminderAPI(o)
     -- Shows the reminder for 5 seconds, ignoring the hide options; false when in combat or
     -- dead (or the module can't show one).
     function api.Preview()
-        if o.canPreview and not o.canPreview() then return false end
+        if not o.ready() then return false end
         if not EspiUtils.Banner.Preview(Alert("Preview")) then return false end
         lastIcon = nil -- the next update replaces the preview instead of editing its text
         CancelTimer()

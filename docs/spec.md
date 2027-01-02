@@ -24,6 +24,8 @@ Files (TOC order): Util, Core, Widgets, Reminder, Banner, Food, TimedReminders, 
 
 Each module's init, the general settings, the banner's setup and each saved-data migration run under `xpcall`. A failed migration, and those after it, run again on the next load. A failing module prints "<Title> failed to start. See the error above." and the rest of the addon still loads. Its commands then print "<Title> is off: it failed to start. /reload, and report the error if it comes back." ("are off: they failed" for plural titles) and its settings page shows only that reason.
 
+A module whose required client functions are missing is off too, but that is not an error: its init returns "unsupported" before it registers events, hooks or buttons, and nothing is printed at login. See Client support.
+
 ### Banner (`Banner.lua`)
 
 All alerts (Boosh, posture, water, stand up, custom, Well Fed, rebuff) appear in one banner frame and share one queue.
@@ -162,13 +164,13 @@ Each module's init gets only its own table from the two below. The module list i
 
 ### Fallback to defaults (`Util.lua`)
 
-- `ApplyDefaults(db, defaults, opts)` fills keys that are `nil`. Options: `overwrite` resets every key; `typed` also resets any value whose type differs from the default's; `valid = { key = fn }` resets a key whose value fails `fn`.
+- `ApplyDefaults(db, defaults, opts)` fills keys that are `nil`. It also resets any value whose type differs from the default's. Options: `overwrite` resets every key; `valid = { key = fn }` resets a key whose value fails `fn`.
 - `SubTable(store, key)` returns `store[key]`, replacing a missing or non-table value with `{}`.
 - Applied per module on load, so a corrupt or hand-edited value becomes the default instead of an error:
 
 | Module | Rule |
 |---|---|
-| General, Boosh, Minimap, Materials | `typed`: wrong type becomes default |
+| General, Boosh, Minimap, Materials, Food, Rebuff, Timed reminders, Quest sort, Bag Rules | wrong type becomes default |
 | General | `soundChoice` must be a known sound; `snooze` a whole number 1 to 60 |
 | Food | `lead` must be a whole number 0 to 300 |
 | Rebuff | `lead` must be a whole number 0 to 600 |
@@ -176,11 +178,9 @@ Each module's init gets only its own table from the two below. The module list i
 | Custom reminders | the list is rebuilt: entries that aren't tables or have neither title nor text are dropped; `title` and `text` are cleaned and cut (a non-string becomes empty); `minutes` as above, else 30; `enabled` is true unless `false`; `lastShown` as above; an `id` that isn't 1 to 5, or is taken, becomes a free one; entries beyond 5 are dropped |
 | Quest sort | `order` must be `"asc"` or `"desc"` |
 | Banner | `x`/`y` must both be numbers; `scale` must be 0.5 to 2; else removed |
-| Bag Rules | missing keys filled only (no type check). `order` is validated separately; an invalid order is rebuilt (see Bag Rules) |
-| Mouseover | a spell's `kind` that is not `help` or `harm` becomes `help`; entries are otherwise trusted |
-| Materials list | `list` is rebuilt: entries need a numeric `recipeID`, `count` becomes a whole number 1 to 9999, one entry per recipe (counts of duplicates are summed, capped at 9999), `name` kept only if a string |
-
-Bag Rules and Mouseover do not fully apply the typed rule; this is current behavior, not intent.
+| Bag Rules | `order` is validated separately; an invalid order is rebuilt (see Bag Rules). `log` lines that aren't text are dropped |
+| Mouseover | this class's list is cleaned in place, in order and past holes: a plain text entry becomes a `help` spell of that name, trimmed; a `kind` that is not `help` or `harm` becomes `help`; entries without a non-blank text `name` are dropped. Other classes' lists are left alone until that class logs in |
+| Materials list | `list` is rebuilt, past holes too: entries need a numeric `recipeID`, `count` becomes a whole number 1 to 9999, one entry per recipe (counts of duplicates are summed, capped at 9999), `name` kept only if a string |
 
 ### Legacy migration (EspiBagRules, MouseoverMacros)
 
@@ -196,20 +196,22 @@ Bag Rules and Mouseover do not fully apply the typed rule; this is current behav
 
 Rule: every module targets both retail 12.x and WoW Forever. TOC Interface versions: 120105, 120100, 120007, 16001. A missing optional API must degrade gracefully: the feature goes quiet or narrower, never errors. The rest of the addon must keep working.
 
+Without the functions Food, Rebuff, Quest sort, Raw Materials or Mouseover Macros require, that module is off: all its commands print "<Title> is off: this client lacks the game functions it needs." ("are off: ... they need." for plural titles), its settings page shows only that reason, and its row on the main page is greyed with it as the tooltip. Its saved on/off switch isn't touched, so it works as set on a client that has them. Bag Rules is exempt: it starts anyway, since `/espiutils bags probe` has to run there. A class without tracked buffs is not unsupported.
+
 Per module, what happens when an API is missing:
 
-| Module | Required, else feature is inert | Optional, behavior when missing |
+| Module | Required, else the module is off | Optional, behavior when missing |
 |---|---|---|
 | Banner | none | `IsMounted`, `UnitIsAFK`: those checks are skipped. Visibility events registered under `pcall`, so absent events are skipped. `InsecureActionButtonTemplate` (missing: alerts can't be clicked); `C_CVar.GetCVarBool` or `GetCVarBool` (missing: clicks count on release); `IsModifierKeyDown` (missing: a modified click on food also starts the pause); `GetUnboundedStringWidth` (missing: the banner keeps its width) |
-| Food | `C_Spell.GetSpellName`, `C_UnitAuras.GetAuraDataBySpellName`: reminder never shows | `UnitOnTaxi`, `IsSwimming`: that quiet rule is skipped. Tooltip API (`C_TooltipInfo.GetBagItem`): any Consumable/Food & Drink item counts as Well Fed food. Item enums fall back to raw IDs (0, 5). `PLAYER_CONTROL_*` events under `pcall`. `C_Item.GetItemNameByID`: the click tooltip says "your food" |
-| Rebuff | same two APIs, and a class with tracked buffs; else off and `test` is blocked | `C_SpellBook.IsSpellKnown`, `IsPlayerSpell` or `IsSpellKnown` (any one); `UnitPowerMax` (missing or secret: `UnitPowerType` decides who uses mana); `UnitInRange` (missing or a secret result means the member counts as in range); `UNIT_AURA` payload (missing means every event rescans); `C_Spell.GetSpellTexture` (default icon); `IsInRaid`/`IsInGroup`; `UnitGUID` (missing or secret: no click action for other members, and refused casts are ignored); `SPELL_FAILED_AURA_BOUNCED`, `UNIT_SPELLCAST_SENT`, `UI_ERROR_MESSAGE` (missing, or a secret target, spell or message: refused casts are ignored) |
+| Food | `C_Spell.GetSpellName`, `C_UnitAuras.GetAuraDataBySpellName` | `UnitOnTaxi`, `IsSwimming`: that quiet rule is skipped. Tooltip API (`C_TooltipInfo.GetBagItem`): any Consumable/Food & Drink item counts as Well Fed food. `C_Item.IsItemDataCachedByID`, or `C_Item.GetItemSpell` and `C_Spell.IsSpellDataCached`: that loading check is skipped, so a tooltip without Well Fed counts as final sooner. `C_Item.GetItemInfo`, `UnitLevel`: food of any level counts. Item enums fall back to raw IDs (0, 5). `PLAYER_CONTROL_*` events under `pcall`. `C_Item.GetItemNameByID`: the click tooltip says "your food" |
+| Rebuff | same two APIs. A class without tracked buffs gets no reminder and `test` is blocked, but the module is on | `C_SpellBook.IsSpellKnown`, `IsPlayerSpell` or `IsSpellKnown` (any one); `UnitPowerMax` (missing or secret: `UnitPowerType` decides who uses mana); `UnitInRange` (missing or a secret result means the member counts as in range); `UNIT_AURA` payload (missing or secret means every event rescans); `C_Spell.GetSpellTexture` (default icon); `IsInRaid`/`IsInGroup`; `UnitGUID` (missing or secret: no click action for other members, and refused casts are ignored); `SPELL_FAILED_AURA_BOUNCED`, `UNIT_SPELLCAST_SENT`, `UI_ERROR_MESSAGE` (missing, or a secret target, spell or message: refused casts are ignored) |
 | Timed reminders | `C_Timer` only | `UnitIsAFK` |
 | Boosh | none | `C_ChatInfo.SendChatMessage` else `SendChatMessage`; `C_ChatInfo.InChatMessagingLockdown` (missing means chat is never locked); `LE_PARTY_CATEGORY_INSTANCE` (missing means no instance chat) |
 | Minimap button | none | shown on every client, no compartment needed. Addon compartment entry is retail only (TOC fields) |
-| Bag Rules | `ItemLocation`: `sort`/`preview` say "this client has no ItemLocation API" | `BagItemAutoSortButton` (missing prints "Clean Up button not found, use /espiutils bags sort"); combined-bag APIs (fall back to slot order); `C_Bank` and `BankPanel` (missing, or without a function the bank sort needs: no bank sort, and bag sorts leave the bank alone); `C_Bank.ShouldUsePlayerBagsInBank` (missing means each tab sorts alone); `C_Item.CanBeRefunded` (missing means no refund check); `/espiutils bags probe` lists every API it uses that the client lacks |
-| Quest sort | the full `C_QuestLog` set it calls (log, watches, tags, `GetQuestDifficultyLevel`) and `C_PlayerInfo.GetContentDifficultyQuestForPlayer`: no Sort button or automatic sorting; `on`, `sort` and `keepeasy` print "this game client isn't supported." | scaled level nil for a quest (its plain level is used); quest events under `pcall`; tracker frame `ObjectiveTrackerFrame` (missing prints a note and the command still works); `Constants.QuestWatchConsts` (missing means no cap); `C_SuperTrack` (missing means no waypoint to keep) |
-| Raw Materials | Dragonflight-era `C_TradeSkillUI` (`GetAllRecipeIDs`, `GetRecipeInfo`, `GetRecipeSchematic`, `GetBaseProfessionInfo`): no panel, no indexing, `mats list` prints "the craft list is empty; ..." or, with entries, "no reagents found for the craft list.", `mats [count]`, `mats add` and `mats copy` with an empty list need `ProfessionsFrame` | `Enum.CraftingReagentType` (basic slots typed differently are still read); `IsTradeSkillLinked`, `IsTradeSkillGuild`, `IsTradeSkillGuildMember`, `IsNPCCrafting` (missing means the window counts as your own); `IsDataSourceChanging` (missing means never changing); `TooltipDataProcessor` and `Enum.TooltipDataType.Item` (missing means no tooltip line); bank events under `pcall` |
-| Mouseover Macros | macro API | `C_SpellBook` (missing means an empty spellbook: no name correction, no picker list; typed names are used as typed) |
+| Bag Rules | none to start. Without `ItemLocation`, `sort`/`preview` say "this client has no ItemLocation API" | `BagItemAutoSortButton` (missing prints "Clean Up button not found, use /espiutils bags sort"); combined-bag APIs (fall back to slot order); `C_Bank` and `BankPanel` (missing, or without a function the bank sort needs: no bank sort, and bag sorts leave the bank alone); `C_Bank.ShouldUsePlayerBagsInBank` (missing means each tab sorts alone); `C_Item.CanBeRefunded` (missing means no refund check); `/espiutils bags probe` lists every API it uses that the client lacks |
+| Quest sort | the full `C_QuestLog` set it calls (log, watches, tags, `GetQuestDifficultyLevel`) and `C_PlayerInfo.GetContentDifficultyQuestForPlayer` | scaled level nil for a quest (its plain level is used); quest events under `pcall`; tracker frame `ObjectiveTrackerFrame` (missing prints a note and the command still works); `Constants.QuestWatchConsts` (missing means no cap); `C_SuperTrack` (missing means no waypoint to keep) |
+| Raw Materials | Dragonflight-era `C_TradeSkillUI` (`GetAllRecipeIDs`, `GetRecipeInfo`, `GetRecipeSchematic`, `GetBaseProfessionInfo`) | `ProfessionsFrame` (missing means no panel, and `mats [count]`, `mats add` and `mats copy` with an empty list ask for an open profession); `Enum.CraftingReagentType` (basic slots typed differently are still read); `IsTradeSkillLinked`, `IsTradeSkillGuild`, `IsTradeSkillGuildMember`, `IsNPCCrafting` (missing means the window counts as your own); `IsDataSourceChanging` (missing means never changing); `TooltipDataProcessor` and `Enum.TooltipDataType.Item` (missing means no tooltip line); bank events under `pcall` |
+| Mouseover Macros | macro API: `GetNumMacros`, `GetMacroInfo`, `GetMacroBody`, `GetMacroIndexByName`, `CreateMacro`, `EditMacro`, `DeleteMacro` | `C_SpellBook` (missing means an empty spellbook: no name correction, no picker list; typed names are used as typed); `C_Spell.GetSpellName` (a spell link keeps the name it shows); `C_Spell.GetSpellInfo` (no "not in your spellbook" note); `ChatFrameUtil.InsertLink` else `ChatEdit_InsertLink` (missing means shift-clicked spells don't reach the settings page's text box); `MacroFrame` (missing until the macro window is first opened: a sync doesn't wait) |
 | Settings window | none | `Settings` API else `InterfaceOptions_AddCategory` |
 
 ## Food reminder (`Food.lua`)
@@ -241,7 +243,7 @@ Stays quiet when:
 - On a flight path (`UnitOnTaxi`).
 - Swimming (`IsSwimming`) and the reminder is due. Not due and swimming has no effect. It rechecks every second and returns once out of the water if still due.
 - Auras are secret, or the buff has a secret expiration, or the Well Fed spell name has not loaded yet.
-- No food in the bags that can give Well Fed (this covers both the countdown and the missing-buff reminder). Only items of class Consumable, subclass Food & Drink whose tooltip mentions the localized Well Fed name qualify; plain food and water do not. An item whose tooltip has not loaded is skipped and rechecked after 1 second while the reminder is due, unless other food qualifies; "no food" is only cached once every tooltip has loaded. Per-item answers are cached for the session. A buff with no expiration time counts as active.
+- No food in the bags that can give Well Fed (this covers both the countdown and the missing-buff reminder). Only items of class Consumable, subclass Food & Drink whose tooltip mentions the localized Well Fed name qualify; plain food and water do not. Food whose required level is above the player's does not count; levelling up checks again. An item whose tooltip or item info has not loaded, or that shows no Well Fed while the item or its spell is still loading, is skipped and rechecked after 1 second while the reminder is due, unless other food qualifies; "no food" is only cached once all of it has loaded. Per-item answers are cached for the session. A buff with no expiration time counts as active.
 - The buff is active with more than `lead` seconds left.
 
 Events: bag changes rescan only if the food last found moved or is gone. `UNIT_AURA` (player) is registered only while enabled and out of combat. Restriction changes hide, then re-evaluate next frame.
@@ -262,7 +264,7 @@ Settings (`EspiUtilsDB.rebuff`):
 
 Commands: `/espiutils rebuff [on | off | status | lead <seconds> | test]`. `status` adds "No buffs are tracked for this class." for other classes. `test` is blocked (with ", for classes with tracked buffs" note) for those classes.
 
-Tracked buffs by class (a buff is tracked when the player knows any of its spells, and any caster's version of it then counts; names are matched by localized name, so every rank counts):
+Tracked buffs by class (a buff is tracked when the player knows any of its spells, and any caster's version of it then counts; names are matched by localized name, so every rank counts; knowing a higher rank of Battle Shout counts as knowing it, as each rank replaces the one before):
 
 | Class | Buffs | Target |
 |---|---|---|
@@ -285,7 +287,7 @@ Rules:
 - Click: casts by spell name (highest known rank) on the unit in the alert. The single-target spell when known, else the group one; an expiring blessing is recast as the version seen; mage armor is the one last seen on the player, else the last known in the list. The click does nothing if the unit token now belongs to someone else.
 - Buffs with no expiration never expire in this logic (treated as present).
 - Hidden in combat, while dead and by the same banner rules as Well Fed; hidden in rested areas unless `hideResting` is off.
-- Aura events are tracked per unit and only while enabled and out of combat (party/solo: player and party units; raid: the global event filtered to group members, only for classes that buff the group). A payload that cannot touch a tracked buff is ignored.
+- Aura events are tracked per unit and only while enabled and out of combat (party/solo: player and party units; raid: the global event filtered to group members, only for classes that buff the group). A payload that cannot touch a tracked buff is ignored; one the client hides, in whole or in part, counts as touching one.
 
 ## Timed reminders (`TimedReminders.lua`)
 
@@ -373,7 +375,7 @@ Settings (`EspiUtilsAccountDB.bags`):
 | `enabled` | true | the Clean Up button uses this sort (off: Blizzard's) |
 | `bank` | true | the bank's Clean Up button uses this sort (off: Blizzard's) |
 | `mergeBank` | true | partial stacks in the bags top up partial stacks in the open bank, in both the bag and the bank sort |
-| `depositReagents` | false | the bags' Clean Up with the bank open first deposits crafting reagents (not from bags set to "Ignore this bag"), then sorts |
+| `depositReagents` | false | the bags' Clean Up with the bank open first deposits crafting reagents (not from bags set to "Ignore this bag"), then sorts once none of the deposited slots is locked, after 2 seconds at the latest |
 | `hearthFirst` | false | group the standard Hearthstone separately (key name kept for saved settings) |
 | `camping` | true | camping items get their own group |
 | `tools` | true | profession and rogue tools get their own group |
@@ -496,7 +498,7 @@ Shopping list:
 
 Commands: `/espiutils mats [count | add [count] | list | copy | clear | on | off | status | panel | tooltip]`. `count` or no argument prints the selected recipe's breakdown (needs an open profession window and a selected recipe; count defaults to the Create box, minimum 1). `status` prints on/off, panel state, known recipe count, craft list length. `panel` toggles the panel. `tooltip` toggles the tooltip line. An undocumented `debug` prints the selected recipe's reagent slots.
 
-Panel refreshes are debounced and skipped in combat (refreshed at combat end), except after a change to the craft list, which always redraws. A count being typed is saved before an entry is added or removed or the list is cleared. Panel attaches to `ProfessionsFrame` out of combat, waiting for the addon to load if needed. It picks up the recipe already selected.
+Panel refreshes are debounced and skipped in combat (refreshed at combat end), except after a change to the craft list, which always redraws. Each row's buttons and count box act on the recipe the row shows, and do nothing once that recipe is off the list. A count being typed is saved before a recipe is added, before - or + changes a count, before the list is cleared, and when its row is about to show another recipe or none; it always goes to the recipe it was typed for. Panel attaches to `ProfessionsFrame` out of combat, waiting for the addon to load if needed. It picks up the recipe already selected.
 
 ## Mouseover Macros (`MouseoverMacros.lua`)
 
@@ -513,14 +515,14 @@ Macro body (exact; also the test for "ours"):
 
 `harm` uses `[@mouseover,harm,nodead][]`. Falls back to the target.
 
-Commands: `/espiutils mouseover [add | harm | del | list | sync] <spells>`. Spells are comma separated, except that text matching one full spell name (in the list or spellbook) is kept whole, commas included; shift-clicked spell links are accepted, with or without commas between them. `del` also accepts `remove`. No word prints help.
+Commands: `/espiutils mouseover [add | harm | del | list | sync] <spells>`. Spells are comma separated, except that a full spell name holding commas (in the list or spellbook) is kept whole, also among other names; shift-clicked spell links are accepted, with or without commas between them. `del` also accepts `remove`. No word prints help.
 
 - `add` friendly, `harm` hostile; adding an existing spell switches its kind. Names match the list case-insensitively.
 - Name matching against the spellbook (castable, non-passive, non-offspec): exact, then unique prefix, then unique substring, then edit distance up to `min(2, floor(len/4))` with a unique best. Corrections are printed. Ambiguous matches use the text as typed with a note. A spell not in the spellbook is saved anyway with a note. A name already in the list is used as it is, without matching.
 - Macro names are `MO ` plus the spell, cut at 16 bytes (not inside a multi-byte character). A spell whose truncated name equals another entry's is refused ("macro name same as ... after truncation").
-- Sync (after changes, at `PLAYER_LOGIN`, `sync`): creates, updates and deletes. In combat it waits until combat ends. Deletes only macros named `MO ...` whose body matches the exact generated format and whose spell is no longer in the list (hand-made macros that start with "MO ", and renamed copies of a listed spell's macro, are left alone). Skips with a note when an account macro already has the name or character macro slots (18) are full. Updates a generated macro whose body differs. A character macro with the name but not the generated format is the player's own: it is skipped with a note ("your own macro is named ...").
+- Sync (after changes, at `PLAYER_LOGIN`, `sync`): creates, updates and deletes. In combat it waits until combat ends. While the game's macro window is open it waits until that closes, since the window saves by macro number and a sync shifts the numbers. Deletes only macros named `MO ...` whose body matches the exact generated format and whose spell is no longer in the list (hand-made macros that start with "MO ", and renamed copies of a listed spell's macro, are left alone). Skips with a note when an account macro already has the name or character macro slots (18) are full. Updates a generated macro whose body differs. A character macro with the name but not the generated format is the player's own: it is skipped with a note ("your own macro is named ...").
 - Reports "macros synced: N created, N updated, N removed"; `sync` also says "macros up to date".
-- Settings page: "Pick spells" lists the spellbook with Friendly and Hostile buttons, a text entry (Enter adds friendly), X to remove, and a button to switch kind.
+- Settings page: "Pick spells" lists the spellbook with Friendly and Hostile buttons, a text entry (Enter adds friendly; a spell shift-clicked in the spellbook is added to the text while the box has the focus), X to remove, and a button to switch kind.
 
 ## Minimap button (`MinimapButton.lua`)
 

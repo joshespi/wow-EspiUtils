@@ -24,6 +24,15 @@ jobs:
         with:
           args: spec
 
+  # The game runs Lua 5.1; the job above runs 5.4.
+  test-lua51:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y lua5.1 liblua5.1-0-dev luarocks gcc make git unzip
+      - run: sudo luarocks --lua-version=5.1 install busted 2.2.0-1
+      - run: busted spec
+
   # luacheck and busted both accept syntax that WoW's Lua 5.1 rejects.
   syntax:
     runs-on: ubuntu-latest

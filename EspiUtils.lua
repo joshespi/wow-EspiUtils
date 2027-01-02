@@ -16,7 +16,8 @@ end
 
 -- Every module, in init order (the TOC loads the module files before this one).
 -- key: also its settings page, where it has one. title: for the messages about a module that is
--- off; plural: the title takes "are". init(saved): starts it. saved: the module's own saved
+-- off; plural: the title takes "are". init(saved): starts it, or returns "unsupported", before it
+-- registers anything, when the client lacks functions it can't work without. saved: the module's own saved
 -- table, <store>[table], created when missing. store: "settings" (this character, EspiUtilsDB) or
 -- "account" (EspiUtilsAccountDB). table: its name there; renaming one loses the player's settings.
 -- A module without a store gets nothing.
@@ -56,14 +57,18 @@ local MODULE = {} -- key -> its entry in MODULES
 for _, module in ipairs(MODULES) do MODULE[module.key] = module end
 
 -- After loading, every module has one of these. ready: key -> true once init has run.
--- offReason: key -> why it is off, "legacy" (the old addon is enabled) or "error" (init failed).
+-- offReason: key -> why it is off, "legacy" (the old addon is enabled), "unsupported" (the client
+-- lacks functions it needs) or "error" (init failed).
 EspiUtils.ready = {}
 EspiUtils.offReason = {}
 
 -- Why a module is off, for chat and its options page.
 function EspiUtils.ModuleOffText(key)
-    if EspiUtils.offReason[key] == "legacy" then
+    local reason = EspiUtils.offReason[key]
+    if reason == "legacy" then
         return ("disable the old %s addon in the AddOns list and /reload."):format(MODULE[key].legacy.addon)
+    elseif reason == "unsupported" then
+        return ("this client lacks the game functions %s."):format(MODULE[key].plural and "they need" or "it needs")
     end
     return (MODULE[key].plural and "they" or "it")
         .. " failed to start. /reload, and report the error if it comes back."
@@ -145,7 +150,8 @@ local function Migrate(module, store)
 end
 
 -- Starts one module and records the outcome in ready or offReason. A failing one must not stop
--- the rest of the addon from loading. stores: the saved tables by MODULES' store names.
+-- the rest of the addon from loading. An unsupported one prints nothing until a command asks for it.
+-- stores: the saved tables by MODULES' store names.
 local function InitModule(module, stores)
     local key, store = module.key, stores[module.store]
     local saved
@@ -161,10 +167,12 @@ local function InitModule(module, stores)
     elseif store then
         saved = EspiUtils.SubTable(store, module.table)
     end
-    local started = EspiUtils.SafeCall(module.init, saved)
+    local started, result = EspiUtils.SafeCall(module.init, saved)
     -- Right after init, before the player can change anything; also when init failed halfway.
     if module.legacy then RecordDefaults(module, store) end
-    if started then
+    if started and result == "unsupported" then
+        EspiUtils.offReason[key] = "unsupported"
+    elseif started then
         EspiUtils.ready[key] = true
     else
         EspiUtils.offReason[key] = "error"

@@ -925,6 +925,41 @@ describe("bag sort", function()
             assert.are.equal("330 331 390x2 - -", bags:Show(0))
         end)
 
+        it("waits for every deposit to land, not just the first", function()
+            AtBank({})
+            bags:Click()
+            bags.pending[2].at = bags.tick + 10
+            for _ = 1, 9 do bags:Tick() end
+            assert.are.equal(0, #db.log)
+            bags:Run()
+            assert.are.same({ [ORE] = 12 }, bags.bank)
+            assert.are.equal("330 331 390x2 - -", bags:Show(0))
+        end)
+
+        it("sorts when the last slot unlocks after the last bag event", function()
+            AtBank({ noEvents = true })
+            bags:Click()
+            bags:Fire("ITEM_LOCK_CHANGED") -- the slots locking: not a sign that anything landed
+            assert.are.equal(0, #db.log)
+            bags:Fire("BAG_UPDATE_DELAYED")
+            assert.are.equal(0, #db.log)
+            bags:Tick()
+            assert.are.equal(0, bags.drops)
+            bags:Fire("ITEM_LOCK_CHANGED")
+            for _ = 1, 20 do bags:Tick() end -- well before the 2 second limit
+            assert.are.equal("330 331 390x2 - -", bags:Show(0))
+        end)
+
+        it("sorts after 2 seconds when a deposit stays locked", function()
+            AtBank({})
+            bags:Click()
+            bags.pending[2].at = math.huge
+            for _ = 1, 39 do bags:Tick() end
+            assert.are.equal(0, #db.log)
+            for _ = 1, 40 do bags:Tick() end
+            assert.is_true(#db.log > 0)
+        end)
+
         it("a second click while the deposits land doesn't start another sort", function()
             AtBank({ noEvents = true })
             bags:Click()
@@ -1304,6 +1339,44 @@ describe("bag sort", function()
             })
             Sort()
             assert.are.equal("330 360 - -", bags:Show(0))
+        end)
+    end)
+
+    describe("saved settings", function()
+        local KEYS = { "enabled", "bank", "mergeBank", "depositReagents", "hearthFirst", "camping", "tools", "setGear",
+            "toyGear", "heirloom", "conjured", "splitBound", "junk", "questItems", "debug" }
+        local OFF = { depositReagents = true, hearthFirst = true, debug = true } -- off by default
+
+        it("go back to the default when they aren't true or false", function()
+            for _, bad in ipairs({ "yes", 0, {} }) do
+                local saved = {}
+                for _, key in ipairs(KEYS) do saved[key] = bad end
+                Setup({ slots = { [0] = 1 }, saved = saved })
+                assert.are.equal(saved, db)
+                for _, key in ipairs(KEYS) do assert.are.equal(not OFF[key], db[key], key) end
+            end
+        end)
+
+        it("come out unchanged when good", function()
+            local function Good()
+                local saved = { order = { top = { 12, 11, 10, 9 }, bottom = { 1, 2, 3, 4, 5, 6, 7, 8 } },
+                    log = { "one", "two" } }
+                for _, key in ipairs(KEYS) do saved[key] = OFF[key] or false end -- none at its default
+                return saved
+            end
+            local saved = Good()
+            local log = saved.log
+            Setup({ slots = { [0] = 1 }, saved = saved })
+            assert.are.same(Good(), db)
+            assert.are.equal(log, db.log)
+        end)
+
+        it("lose the log lines that aren't text, also past a hole", function()
+            local log = { "one", 2, {}, "two", false, [9] = "three", [12] = true }
+            Setup({ slots = { [0] = 1 }, saved = { log = log } })
+            assert.are.equal(log, db.log)
+            assert.are.same({ "one", "two", "three" }, log)
+            addon.HandleBagsCommand("log")
         end)
     end)
 

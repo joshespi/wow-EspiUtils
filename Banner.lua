@@ -400,12 +400,14 @@ function Banner.Update(key, text)
     return true
 end
 
--- Pushes alert as a preview (ignores the hide options). False, and nothing queued, when
--- previews are blocked (combat, death, a cinematic). Sets alert.preview, so pass a table of your own.
+-- Pushes a copy of alert as a preview: it ignores the hide options and runs neither onShow nor
+-- onRightClick. False, and nothing queued, when previews are blocked (combat, death, a cinematic).
 function Banner.Preview(alert)
     if not CanPreview() then return false end
-    alert.preview = true
-    Banner.Push(alert)
+    local copy = {}
+    for key, value in pairs(alert) do copy[key] = value end
+    copy.preview, copy.onShow, copy.onRightClick = true, nil, nil
+    Banner.Push(copy)
     return true
 end
 
