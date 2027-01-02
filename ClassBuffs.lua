@@ -45,7 +45,7 @@ local CLASS_BUFFS = {
     },
 }
 
-local IsSecret = EspiUtils.IsSecret
+local IsSecret, UnitKey = EspiUtils.IsSecret, EspiUtils.UnitKey
 
 local DEFAULT_ICON = "Interface\\Icons\\Spell_Holy_WordFortitude"
 local events = CreateFrame("Frame")
@@ -298,13 +298,6 @@ end
 -- so the refusal itself silences that buff on that player for BLOCK_TIME.
 -- entry.blocked[guid]: when entry may be reported on that player again.
 local sent -- the last spell sent, when it was a tracked buff on you or a group member: { entry, guid, time }
-
--- The unit's GUID; nil when it is missing or hidden.
-local function UnitKey(unit)
-    local guid = UnitGUID and UnitGUID(unit)
-    if IsSecret(guid) then return nil end
-    return guid
-end
 
 -- Seconds until entry may be reported on unit again; nil when it isn't blocked.
 local function BlockedFor(unit, entry)

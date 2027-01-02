@@ -144,6 +144,13 @@ EspiUtils.PlayerClass = UnitClassBase and UnitClassBase("player") or select(2, U
 -- Clients without secret values never hide them.
 EspiUtils.IsSecret = issecretvalue or function() return false end
 
+-- The unit's GUID; nil when it is missing or hidden.
+function EspiUtils.UnitKey(unit)
+    local guid = UnitGUID and UnitGUID(unit)
+    if EspiUtils.IsSecret(guid) then return nil end
+    return guid
+end
+
 -- True while the client hides aura data from addons.
 function EspiUtils.AurasSecret()
     return C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret() or false

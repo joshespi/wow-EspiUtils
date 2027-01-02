@@ -11,12 +11,12 @@ Entry points:
 - `/espiutils <word> options` (or `config`) opens that module's settings page. `/espiutils options|config|settings` opens the main page.
 - Standalone aliases: `/bagrules` `/brules` (bags), `/momacro` `/mouseovermacros` (mouseover).
 - Settings window (`Options.lua`; page and control builders in `OptionsKit.lua`, the Bag Rules page in `OptionsBags.lua`, the Mouseover Macros page in `OptionsMouseover.lua`): a main page plus one subpage per module (custom reminders share the Timed Reminders page), built the first time a page is opened. Uses the `Settings` canvas API, else `InterfaceOptions_AddCategory`. A command refreshes the pages already built, so an open page shows what it changed; a page shown again refreshes too.
-- Main page: one row per feature (Food, Rebuff, posture, water, stand up, custom reminders, Bag Rules, Quest Tracker, Raw Materials, Mouseover Macros, Boosh) with a checkbox, name, short description and "Open". The checkbox uses the module's own setter. Custom reminders and Mouseover Macros have no single switch, so no checkbox, and neither has Rebuff for a class without tracked buffs. A module that is off has a greyed, unclickable row with `ModuleOffText` as its tooltip; "Open" still works and its page says why. Below the rows: the reminder options, minimap button and links.
+- Main page: one row per feature (Food, Rebuff, posture, water, stand up, custom reminders, Bag Rules, Quest Tracker, Raw Materials, Mouseover Macros, Boosh, Buff Thanks) with a checkbox, name, short description and "Open". The checkbox uses the module's own setter. Custom reminders and Mouseover Macros have no single switch, so no checkbox, and neither has Rebuff for a class without tracked buffs. A module that is off has a greyed, unclickable row with `ModuleOffText` as its tooltip; "Open" still works and its page says why. Below the rows: the reminder options, minimap button and links.
 - Minimap button and (retail) addon compartment entry, both open the settings.
 
-Module word aliases: `bags`/`bag`, `quests`/`quest`, `mats`/`materials`, `mouseover`/`mo`, `boosh`/`bewsh`.
+Module word aliases: `bags`/`bag`, `quests`/`quest`, `mats`/`materials`, `mouseover`/`mo`, `boosh`/`bewsh`, `thanks`/`thank`.
 
-Files (TOC order): Util, Core, Widgets, Reminder, Banner, Food, TimedReminders, ClassBuffs, BagPlan, BagRulesCore, BagSort, BagRules, QuestSort, MaterialsCore, MaterialsPanel, MaterialsTooltip, Materials, Bewsh, MouseoverMacros, OptionsKit, OptionsBags, OptionsMouseover, Options, MinimapButton, EspiUtils.
+Files (TOC order): Util, Core, Widgets, Reminder, Banner, Food, TimedReminders, ClassBuffs, BagPlan, BagRulesCore, BagSort, BagRules, QuestSort, MaterialsCore, MaterialsPanel, MaterialsTooltip, Materials, Bewsh, Thanks, MouseoverMacros, OptionsKit, OptionsBags, OptionsMouseover, Options, MinimapButton, EspiUtils.
 
 ## Shared rules
 
@@ -112,7 +112,7 @@ Shared handler. `on`/`off` set enabled and say so. The value word (`lead` or `in
 - `AfterCombat(key, fn)`: runs now out of combat, else once at `PLAYER_REGEN_ENABLED`; the same key queued twice keeps the later fn. Used by Quest sort, Mouseover sync and others.
 - `WhenFrame`: attaches to a Blizzard frame now, or after its owner addon loads. If the frame never appears, runs the module's `missing` function once. Raw Materials gives none and stays silent: its commands work without the panel.
 - `Debounce`: collapses bursts of events into one call.
-- Aura "secret values": when the client hides aura data (`C_Secrets.ShouldAurasBeSecret`, `issecretvalue`), Food and Rebuff show nothing rather than guess. AFK status is the exception: see Visibility.
+- Aura "secret values": when the client hides aura data (`C_Secrets.ShouldAurasBeSecret`, `issecretvalue`), Food and Rebuff show nothing rather than guess, and Buff Thanks thanks nobody. AFK status is the exception for alerts (see Visibility); Buff Thanks takes a hidden one as AFK.
 
 ## Saved data
 
@@ -146,6 +146,7 @@ Each module's init gets only its own table from the two below. The module list i
 | `customReminders` | list of up to 5 `{ id, title, text, minutes, enabled, lastShown }`, in `id` order (see Custom reminders). `lastShown` as in `timedReminders` |
 | `minimap` | `{ hide, angle }` |
 | `bewsh` | `{ enabled, guild, party }` (key keeps the code name; players see "Boosh") |
+| `thanks` | `{ enabled }` (players see "Buff Thanks") |
 | `bags` | Bag Rules settings, `order`, `log` (see Bag Rules) |
 | `mouseover` | `{ spells = { <CLASS> = { { name, kind }, ... } } }` |
 | `migrated` | `{ bags = true, mouseover = true }` |
@@ -170,7 +171,7 @@ Each module's init gets only its own table from the two below. The module list i
 
 | Module | Rule |
 |---|---|
-| General, Boosh, Minimap, Materials, Food, Rebuff, Timed reminders, Quest sort, Bag Rules | wrong type becomes default |
+| General, Boosh, Buff Thanks, Minimap, Materials, Food, Rebuff, Timed reminders, Quest sort, Bag Rules | wrong type becomes default |
 | General | `soundChoice` must be a known sound; `snooze` a whole number 1 to 60 |
 | Food | `lead` must be a whole number 0 to 300 |
 | Rebuff | `lead` must be a whole number 0 to 600 |
@@ -196,7 +197,7 @@ Each module's init gets only its own table from the two below. The module list i
 
 Rule: every module targets both retail 12.x and WoW Forever. TOC Interface versions: 120105, 120100, 120007, 16001. A missing optional API must degrade gracefully: the feature goes quiet or narrower, never errors. The rest of the addon must keep working.
 
-Without the functions Food, Rebuff, Quest sort, Raw Materials or Mouseover Macros require, that module is off: all its commands print "<Title> is off: this client lacks the game functions it needs." ("are off: ... they need." for plural titles), its settings page shows only that reason, and its row on the main page is greyed with it as the tooltip. Its saved on/off switch isn't touched, so it works as set on a client that has them. Bag Rules is exempt: it starts anyway, since `/espiutils bags probe` has to run there. A class without tracked buffs is not unsupported.
+Without the functions Food, Rebuff, Quest sort, Raw Materials, Mouseover Macros or Buff Thanks require, that module is off: all its commands print "<Title> is off: this client lacks the game functions it needs." ("are off: ... they need." for plural titles), its settings page shows only that reason, and its row on the main page is greyed with it as the tooltip. Its saved on/off switch isn't touched, so it works as set on a client that has them. Bag Rules is exempt: it starts anyway, since `/espiutils bags probe` has to run there. A class without tracked buffs is not unsupported.
 
 Per module, what happens when an API is missing:
 
@@ -207,6 +208,7 @@ Per module, what happens when an API is missing:
 | Rebuff | same two APIs. A class without tracked buffs gets no reminder and `test` is blocked, but the module is on | `C_SpellBook.IsSpellKnown`, `IsPlayerSpell` or `IsSpellKnown` (any one); `UnitPowerMax` (missing or secret: `UnitPowerType` decides who uses mana); `UnitInRange` (missing or a secret result means the member counts as in range); `UNIT_AURA` payload (missing or secret means every event rescans); `C_Spell.GetSpellTexture` (default icon); `IsInRaid`/`IsInGroup`; `UnitGUID` (missing or secret: no click action for other members, and refused casts are ignored); `SPELL_FAILED_AURA_BOUNCED`, `UNIT_SPELLCAST_SENT`, `UI_ERROR_MESSAGE` (missing, or a secret target, spell or message: refused casts are ignored) |
 | Timed reminders | `C_Timer` only | `UnitIsAFK` |
 | Boosh | none | `C_ChatInfo.SendChatMessage` else `SendChatMessage`; `C_ChatInfo.InChatMessagingLockdown` (missing means chat is never locked); `LE_PARTY_CATEGORY_INSTANCE` (missing means no instance chat); `ChatFrameUtil.OpenChat` or `ChatFrame_OpenChat` (missing: a blocked guild post is printed as a `/g` line to type) |
+| Buff Thanks | `C_UnitAuras`, `UnitGUID`, and `C_ChatInfo.PerformEmote` or `DoEmote` | `C_UnitAuras.GetAuraCasterGUID` (missing: only casters the aura names a unit for); `UnitIsDeadOrGhost`, `IsStealthed`, `UnitOnTaxi`, `UnitIsAFK`, `UnitCastingInfo`, `UnitChannelInfo`, `IsInRaid`: that check is skipped; `GetNumGroupMembers` (missing: nobody is thanked while you are in a raid) |
 | Minimap button | none | shown on every client, no compartment needed. Addon compartment entry is retail only (TOC fields) |
 | Bag Rules | none to start. Without `ItemLocation`, `sort`/`preview` say "this client has no ItemLocation API" | `BagItemAutoSortButton` (missing prints "Clean Up button not found, use /espiutils bags sort"); combined-bag APIs (fall back to slot order); `C_Bank` and `BankPanel` (missing, or without a function the bank sort needs: no bank sort, and bag sorts leave the bank alone); `C_Bank.ShouldUsePlayerBagsInBank` (missing means each tab sorts alone); `C_Item.CanBeRefunded` (missing means no refund check); `/espiutils bags probe` lists every API it uses that the client lacks |
 | Quest sort | the full `C_QuestLog` set it calls (log, watches, tags, `GetQuestDifficultyLevel`) and `C_PlayerInfo.GetContentDifficultyQuestForPlayer` | scaled level nil for a quest (its plain level is used); quest events under `pcall`; tracker frame `ObjectiveTrackerFrame` (missing prints a note and the command still works); `Constants.QuestWatchConsts` (missing means no cap); `C_SuperTrack` (missing means no waypoint to keep) |
@@ -357,6 +359,28 @@ Behavior:
 - Turning it off clears pending posts and dismisses both alerts. Turning `guild` off dismisses the guild post offer. Reset restores defaults and does the same.
 - `test` previews the alert for the current level; blocked in combat or dead.
 - `story` prints the story; `story say` sends it as one message; `story party|guild` sends one sentence per message (a sentence must end with `.`, `!` or `?`). Prints a reason when no group, no guild, or chat is locked.
+
+## Buff Thanks (`Thanks.lua`)
+
+Purpose: `/thank` at a stranger or party member who gives you a long buff.
+
+Settings (`EspiUtilsAccountDB.thanks`, account-wide):
+
+| Name | Default | Type | Effect |
+|---|---|---|---|
+| `enabled` | false | boolean | listen for buffs and thank their casters |
+
+Commands: `/espiutils thanks [on | off | status]` (alias `thank`). No word or `status` prints the state.
+
+Behavior:
+
+- `UNIT_AURA` for the player and `PLAYER_REGEN_DISABLED` are registered only while it is on. `PLAYER_ENTERING_WORLD` always is, so the quiet time also holds when it is turned on right after a loading screen. Turning it off or resetting drops everyone waiting.
+- Counts: helpful auras in `addedAuras` with a duration of 300 s or more. Ignored: full updates, refreshes (`updatedAuraInstanceIDs`), anything in combat or while aura data is hidden, an aura with a hidden field it needs, and the first 5 s after `PLAYER_ENTERING_WORLD`, which also drops everyone waiting. Turned on later than that, it starts at once.
+- Caster: the GUID of `sourceUnit`, else `GetAuraCasterGUID`. Only `Player-` GUIDs other than your own. In a raid, a raid member is skipped, and so is everyone when a member's GUID is missing or hidden.
+- Queue: one entry per player, at most 5, in order. Each waits a random 1 to 2 s, with at least 3 s between emotes. A player thanked in the last 300 s is skipped; the time starts when the emote is sent and is kept in memory only.
+- Entering combat drops everyone waiting. Before sending: in combat, with aura data hidden, dead, AFK, stealthed or on a flight path (a hidden answer counts as yes), everyone waiting is dropped. While you are casting or channeling it tries again every second, and drops the entry after 10 s.
+- Target: a unit whose GUID is still that player's: the aura's own, then target, mouseover, focus, party, nameplates. With none, nothing is sent. It never emotes at a name or without a target, because the game could then pick your current target.
+- A failed emote prints nothing and doesn't count as a thank-you.
 
 ## Bag Rules (`BagRules.lua`, `BagPlan.lua`, `BagRulesCore.lua`, `BagSort.lua`)
 
@@ -551,6 +575,7 @@ What the addon deliberately does not do, as far as the code, README and CHANGELO
 - Raw Materials does not craft anything, and does not know recipes of a profession you have not opened on this character.
 - Mouseover Macros does not touch macros it did not write, and does not manage account macros.
 - Boosh posts on its own only to guild and group, only the text `boosh (<level>)`, and only when those options are on. Both chat options are off by default.
+- Buff Thanks only does `/thank`: no whispers, chat messages or other emotes. It does not thank raid members, refreshed buffs or buffs gained in combat, and does not catch up after combat.
 - No libraries are used (the minimap button is hand-built).
 - No per-character banner position: layout is account-wide.
 - The README's list of old standalone addons is the only migration source; nothing else is imported.

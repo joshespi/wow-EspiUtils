@@ -55,6 +55,18 @@ describe("Core", function()
         assert.is_true(frame.registered.LAST_EVENT)
     end)
 
+    it("UnitKey gives a unit's GUID, and nil when it is missing, hidden or can't be asked for", function()
+        local guids = { player = "Player-1-ME", target = "secret" }
+        local saved = helpers.SaveGlobals({ "UnitGUID" })
+        finally(saved)
+        _G.UnitGUID = function(unit) return guids[unit] end
+        assert.equal("Player-1-ME", addon.UnitKey("player"))
+        assert.is_nil(addon.UnitKey("target"))
+        assert.is_nil(addon.UnitKey("focus"))
+        _G.UnitGUID = nil
+        assert.is_nil(addon.UnitKey("player"))
+    end)
+
     describe("tooltips", function()
         local tip, widget
 

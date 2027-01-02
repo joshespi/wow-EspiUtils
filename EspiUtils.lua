@@ -48,6 +48,8 @@ local MODULES = {
         table = "mouseover",
         legacy = { addon = "MouseoverMacros", db = "MouseoverMacrosDB", hasData = HasSpells } },
     { key = "bewsh", title = "Boosh", init = EspiUtils.InitializeBewsh, store = "account", table = "bewsh" },
+    { key = "thanks", title = "Buff Thanks", plural = true, init = EspiUtils.InitializeThanks,
+        store = "account", table = "thanks" },
     { key = "minimap", title = "The minimap button", init = EspiUtils.InitMinimapButton, store = "account",
         table = "minimap" },
     { key = "options", title = "The settings window",
@@ -305,6 +307,9 @@ local COMMANDS = {
     { names = { "boosh", "bewsh" }, options = "bewsh",
         usage = "boosh (or bewsh) " .. Usage("Bewsh") .. " - level-up notification",
         run = function(action, value) EspiUtils.HandleBewshCommand(action, value) end },
+    { names = { "thanks", "thank" }, options = "thanks",
+        usage = "thanks " .. Usage("Thanks") .. " - /thank players who give you a long buff",
+        run = function(action, value) EspiUtils.HandleThanksCommand(action, value) end },
     { names = { "version" }, usage = "version",
         run = function() Print("Version " .. GetVersion()) end },
 }

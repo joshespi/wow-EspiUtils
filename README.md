@@ -101,6 +101,14 @@ When you level up, a "Boosh!" alert tells you that you booshed (hover over it fo
 
 `/espiutils boosh [on | off | status | guild | party | test | story [say | party | guild]]` (`/espiutils bewsh` works too). `story` prints the story to you; add `say`, `party` or `guild` to post it there instead (`say` posts it as one message; party and guild get one sentence per message).
 
+### Buff Thanks
+
+Your character does `/thank` at a stranger or party member who gives you a new buff of 5 minutes or longer. Off by default: tick it on the Buff Thanks page or use `/espiutils thanks on`.
+
+Each player is thanked at most once every 5 minutes. Strangers are only thanked while they are your target, mouseover or focus, or their nameplate shows, so the emote can't go to the wrong player. Raid members are never thanked. It stays quiet for buffs gained in combat or within 5 seconds of a loading screen, for refreshed buffs, when the game doesn't say who cast the buff, and while you are dead, AFK, stealthed or on a flight path. If another addon also thanks players for buffs, turn one of them off, or they are thanked twice.
+
+`/espiutils thanks [on | off | status]` (`/espiutils thank` works too).
+
 ## Install
 
 Copy the `EspiUtils` folder into `_retail_/Interface/AddOns/` (or the Forever equivalent).

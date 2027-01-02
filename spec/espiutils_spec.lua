@@ -8,7 +8,7 @@ local GLOBALS = { "CreateFrame", "C_AddOns", "IsAddOnLoaded", "GetAddOnMetadata"
     "SLASH_ESPIUTILS_MO1", "SLASH_ESPIUTILS_MO2" }
 
 local INIT_ORDER = { "general", "banner", "food", "timed", "custom", "rebuff", "bags", "quests", "materials",
-    "mouseover", "boosh", "minimap", "options" }
+    "mouseover", "boosh", "thanks", "minimap", "options" }
 
 -- The modules that replaced a standalone addon.
 local LEGACY = {
@@ -76,6 +76,7 @@ describe("EspiUtils.lua", function()
             InitializeMaterials = Init("materials"),
             InitMouseover = Init("mouseover"),
             InitializeBewsh = Init("boosh"),
+            InitializeThanks = Init("thanks"),
             InitMinimapButton = Init("minimap"),
             InitializeOptions = Init("options"),
             HandleFoodCommand = Record("food"),
@@ -87,6 +88,7 @@ describe("EspiUtils.lua", function()
             HandleQuestSortCommand = Record("quests"),
             HandleMaterialsCommand = Record("materials"),
             HandleBewshCommand = Record("boosh"),
+            HandleThanksCommand = Record("thanks"),
             OpenOptions = Record("open"),
             RefreshOptions = Record("refresh"),
             Timed = { List = function()
@@ -178,6 +180,7 @@ describe("EspiUtils.lua", function()
             assert.are.equal(settings.materials, Args("materials")[1])
             assert.are.equal(account.mouseover, Args("mouseover")[1])
             assert.are.equal(account.bewsh, Args("boosh")[1])
+            assert.are.equal(account.thanks, Args("thanks")[1])
             assert.are.equal(account.minimap, Args("minimap")[1])
             local _, count = Args("options")
             assert.are.equal(0, count)
@@ -200,6 +203,7 @@ describe("EspiUtils.lua", function()
                 { "materials", "EspiUtilsDB", "materials" },
                 { "mouseover", "EspiUtilsAccountDB", "mouseover" },
                 { "boosh", "EspiUtilsAccountDB", "bewsh" },
+                { "thanks", "EspiUtilsAccountDB", "thanks" },
                 { "minimap", "EspiUtilsAccountDB", "minimap" },
             }
             -- A marker in each saved table shows that init gets the saved one, not a new one.
@@ -704,6 +708,7 @@ describe("EspiUtils.lua", function()
             quests = { "quests on", "Quest sort is off: it" .. AGAIN },
             materials = { "mats", "Materials are off: they" .. AGAIN },
             boosh = { "boosh", "Boosh is off: it" .. AGAIN },
+            thanks = { "thanks on", "Buff Thanks are off: they" .. AGAIN },
             minimap = { "minimap show", "The minimap button is off: it" .. AGAIN },
             options = { "options", "The settings window is off: it" .. AGAIN },
         }
@@ -787,7 +792,7 @@ describe("EspiUtils.lua", function()
         local TITLES = {
             food = "The food reminder", timed = "Timed reminders", custom = "Custom reminders", rebuff = "Rebuff reminders", bags = "Bag Rules",
             quests = "Quest sort", materials = "Materials", mouseover = "Mouseover Macros",
-            boosh = "Boosh", minimap = "The minimap button", options = "The settings window",
+            boosh = "Boosh", thanks = "Buff Thanks", minimap = "The minimap button", options = "The settings window",
         }
 
         for _, name in ipairs(INIT_ORDER) do
@@ -829,6 +834,8 @@ describe("EspiUtils.lua", function()
             Check("materials", { "materials", "", "" }, refresh)
             Check("boosh Guild On", { "boosh", "guild", "On" }, refresh)
             Check("bewsh", { "boosh", "", "" }, refresh)
+            Check("thanks ON", { "thanks", "on", "" }, refresh)
+            Check("thank", { "thanks", "", "" }, refresh)
         end)
 
         it("passes the typed word to the timed reminders", function()
@@ -863,7 +870,8 @@ describe("EspiUtils.lua", function()
                 custom = "timed",
                 bags = "bags", bag = "bags", quests = "quests", quest = "quests", mats = "materials",
                 materials = "materials", mouseover = "mouseover",
-                mo = "mouseover", boosh = "bewsh", bewsh = "bewsh" }
+                mo = "mouseover", boosh = "bewsh", bewsh = "bewsh",
+                thanks = "thanks", thank = "thanks" }
             for word, page in pairs(pages) do
                 Check(word .. " options", { "open", page })
                 Check(word .. " CONFIG", { "open", page })
@@ -937,7 +945,7 @@ describe("EspiUtils.lua", function()
         end)
 
         it("still starts when the files it reads while loading failed to load", function()
-            Load(nil, { "Timed", "Bewsh", "QuestSort", "Materials" })
+            Load(nil, { "Timed", "Bewsh", "Thanks", "QuestSort", "Materials" })
             assert.are.same(INIT_ORDER, RanNames())
             local _, printed = Slash("ESPIUTILS", "")
             local help = table.concat(printed, "\n")

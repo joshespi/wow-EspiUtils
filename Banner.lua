@@ -212,8 +212,7 @@ end
 -- Whether action.unit is still the player the alert is about: tokens move when the roster changes.
 local function SameUnit(action)
     if not action.guid then return true end
-    local guid = UnitGUID(action.unit)
-    return not EspiUtils.IsSecret(guid) and guid == action.guid
+    return EspiUtils.UnitKey(action.unit) == action.guid
 end
 
 -- Has a left click run action; nil for nothing. Other mouse buttons never have one.

@@ -15,7 +15,7 @@ read_globals = {
     "InterfaceOptions_AddCategory", "IsAddOnLoaded", "IsModifierKeyDown", "IsPlayerInWorld",
     "IsResting", "IsShiftKeyDown", "IsSwimming", "OpenAllBags", "PlaySound", "UnitClass",
     "UnitClassBase", "UnitIsDeadOrGhost", "UnitName", "IsPlayerSpell", "IsSpellKnown",
-    "IsInRaid", "IsInGroup", "IsInGuild", "SendChatMessage", "GetNumGroupMembers", "UnitExists", "UnitGUID", "UnitIsConnected",
+    "DoEmote", "IsStealthed", "UnitCastingInfo", "UnitChannelInfo", "IsInRaid", "IsInGroup", "IsInGuild", "SendChatMessage", "GetNumGroupMembers", "UnitExists", "UnitGUID", "UnitIsConnected",
     "UnitIsVisible", "UnitInRange", "UnitIsUnit", "UnitPowerMax", "UnitPowerType", "date", "debugprofilestop", "geterrorhandler",
     "UnitLevel", "UnitIsAFK", "UnitOnTaxi","IsMounted", "IsInInstance", "GetAddOnMetadata",
     "ChatEdit_InsertLink", "ChatFrame_OpenChat", "hooksecurefunc", "issecretvalue", "strtrim", "wipe",

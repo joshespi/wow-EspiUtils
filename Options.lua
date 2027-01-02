@@ -131,6 +131,9 @@ local FEATURES = {
     { key = "bewsh", name = "Boosh", about = "Alert when you level up",
         get = function() return EspiUtils.Bewsh.GetSettings().enabled end,
         set = function(on) EspiUtils.Bewsh.Set("enabled", on) end },
+    { key = "thanks", name = "Buff Thanks", about = "Does /thank at players who buff you",
+        get = function() return EspiUtils.Thanks.GetSettings().enabled end,
+        set = function(on) EspiUtils.Thanks.SetEnabled(on) end },
 }
 
 local function AddFeatures(panel)
@@ -434,6 +437,16 @@ local function BuildBewsh(panel)
     AddButtons(panel, storyButtons)
 end
 
+local function BuildThanks(panel)
+    local thanks = EspiUtils.Thanks
+    AddNote(panel, "Your character does /thank at a stranger or party member who gives you a new buff of 5 minutes or longer. Each player is thanked at most once every 5 minutes.")
+    AddSettingCheck(panel, "Thank players who buff you", "Off by default. Other players see the emote.",
+        thanks, "enabled", thanks.SetEnabled)
+    AddNote(panel, "Strangers are only thanked while they are your target, mouseover or focus, or their nameplate shows. Raid members are never thanked. It stays quiet for buffs gained in combat or right after a loading screen, for refreshed buffs, and while you are dead, AFK, stealthed or on a flight path.")
+    AddNote(panel, "If another addon also thanks players for buffs, turn one of them off, or they are thanked twice.")
+    AddDefaults(panel, thanks.ResetDefaults)
+end
+
 -- Registration ---------------------------------------------------------------
 
 local function Register(main)
@@ -473,6 +486,7 @@ function EspiUtils.InitializeOptions()
     NewModulePage("materials", "Raw Materials", BuildMaterials)
     NewModulePage("mouseover", "Mouseover Macros", EspiUtils.BuildMouseoverPage)
     NewModulePage("bewsh", "Boosh (Level Up)", BuildBewsh)
+    NewModulePage("thanks", "Buff Thanks", BuildThanks)
     Register(NewPage("main", "Espi Utils", BuildMain))
 end
 

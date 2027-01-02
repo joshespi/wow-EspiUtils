@@ -171,6 +171,8 @@ docker run --rm -v "$PWD:/data:ro" -w /data ghcr.io/lunarmodules/busted:v2.2.0 s
 - **Why**: sections 8 to 11 rest on client behavior that the code cannot show.
 - **Where**: retail and WoW Forever, with the addon folder from this repo. Start with `/console scriptErrors 1`. Steps marked R or F are for that game only.
 - **Proposed approach**: write the result next to each line.
+  Results reported by the user on 2027-01-01 (not split by game): steps 1 to 6 passed, and step 7 was fast. Steps 8 and 9 have no result yet, and step 10 is open.
+
   1. Click a Well Fed alert twice quickly. Food is eaten once.
   2. Click a rebuff alert for yourself, then for a party member. Each casts once. Enter combat with an alert up: it hides with no "action blocked" message.
   3. Log in fresh with only Well Fed food in your bags and no buff. The reminder appears.
@@ -178,7 +180,7 @@ docker run --rm -v "$PWD:/data:ro" -w /data ghcr.io/lunarmodules/busted:v2.2.0 s
   5. On the Mouseover Macros page, click into the text box and shift-click a spell in the spellbook. Does its name appear in the box?
   6. Turn on "Deposit reagents when the bank is open", carry many reagent stacks, and click the bags' Clean Up at the bank. Look for "locked items not moved", gaps, or a short freeze of the screen.
   7. Turn on `/espiutils bags debug` and sort your bags at a nearly full bank. Note "slowest step" from the last line, for the first sort after login and for a second one. Turn debug off.
-  8. On a character with several professions, open a profession with a craft list of a few recipes. Claude supplies a temporary timing patch for `IndexRecipes` and `RenderPanel` before this step. Note the times.
+  8. On a character with several professions, open a profession with a craft list of a few recipes. Claude supplies a temporary timing patch for `IndexRecipes` and `RenderPanel` before this step. Note the times. The patch is `~/espiutils-timing.patch`: run `git apply ~/espiutils-timing.patch` in the repo, and `git apply -R ~/espiutils-timing.patch` afterwards. Never commit it. It prints each time in chat.
   9. For each class below that you can log in on, run `/dump C_Spell.GetSpellName(ID)`, cast the spell, and check that the buff has the same name.
 
      | Class | Game | Spell | IDs | Target |
@@ -195,9 +197,9 @@ docker run --rm -v "$PWD:/data:ro" -w /data ghcr.io/lunarmodules/busted:v2.2.0 s
 - **Risks / open questions**: the spell IDs come from memory. A class nobody can test is left out.
 - **Suggested scope**: this checklist only.
 
-## 8. Fix the suspected bugs that were confirmed
+## [done] 8. Fix the suspected bugs that were confirmed
 
-- **Status**: on 2027-01-01 the user chose to add the fixes for steps 3 to 6 without the game checks, as safeguards. Code, specs and docs are done and go out with 1.24.0. Left: try steps 3 to 6 in game, and steps 1 and 2 (alert clicks), which have no fix planned until there is a result.
+- **Status**: on 2027-01-01 the user chose to add the fixes for steps 3 to 6 without the game checks, as safeguards. Code, specs and docs are done and go out with 1.24.0. The user then reported that steps 1 to 6 passed in game, so steps 1 and 2 need no fix.
 - **Who**: Claude.
 - **Depends on**: 7, steps 1 to 6.
 - **Why**: found in review, not reproduced. Anything that passed its check is dropped.
@@ -230,8 +232,9 @@ docker run --rm -v "$PWD:/data:ro" -w /data ghcr.io/lunarmodules/busted:v2.2.0 s
 - **Risks / open questions**: this changes a documented rule ("tried again on the next list update" in `docs/spec.md`) and the specs "indexes a recipe learned later" and "reads a recipe again when its … wasn't loaded".
 - **Suggested scope**: in: the above. Out: saving anything new.
 
-## 10. Faster bag sorting at an open bank
+## [done] 10. Faster bag sorting at an open bank
 
+- **Status**: dropped on 2027-01-01. The user reported sort times under the limits below. No code was changed.
 - **Who**: Claude.
 - **Depends on**: 7, step 7. **Drop this section if the slowest step stays under about 5 ms**, and under about 16 ms for the first sort after login.
 - **Why**: a bag sort at an open bank reads every bank slot on every step, also after the merging is finished, and fully classifies each item. Both kinds of region share one list, told apart by a `mergeOnly` flag that each pass must check.
@@ -258,8 +261,9 @@ docker run --rm -v "$PWD:/data:ro" -w /data ghcr.io/lunarmodules/busted:v2.2.0 s
 - **Risks / open questions**: a wrong entry nags players, so an unconfirmed one is left out.
 - **Suggested scope**: in: the table in section 7. Out: Lightning Shield, Hunter aspects, poisons, imbues, and new buffs for classes already covered.
 
-## 13. Deposit reagents in batches
+## [done] 13. Deposit reagents in batches
 
+- **Status**: dropped on 2027-01-01. The user reported no freeze. No code was changed.
 - **Who**: Claude.
 - **Depends on**: 7, step 6. **Drop this section if the screen doesn't freeze** when many reagent stacks are deposited.
 - **Why**: Clean Up sends every reagent stack to the bank in one frame. `BagSort.lua` caps its own moves at 12 per step because sending many at once froze the screen: each fires lock and bag events and redraws the bags. While waiting, `CheckDeposit` also walks the deposited slots again on every `ITEM_LOCK_CHANGED`.
@@ -273,7 +277,7 @@ docker run --rm -v "$PWD:/data:ro" -w /data ghcr.io/lunarmodules/busted:v2.2.0 s
 
 ## 12. Release 1.24.0
 
-- **Status**: step 1 (version 1.24.0, changelog heading, proofreading) is done. Steps 2 to 4 are left for the user.
+- **Status**: step 1 is done, and tags `v1.24.0` and `v1.25.0` are on GitHub (checked 2027-01-01). Not checked: that the release workflow was green. Step 4 waits for the screenshots from section 7.
 - **Who**: Claude for the version number and proofreading. User for the rest; Claude must not commit, tag, push or upload.
 - **Depends on**: 1 to 6. Include 7 to 11 and 13 only as far as they are finished.
 - **Why**: warriors are waiting for the Battle Shout fix, which ships here.

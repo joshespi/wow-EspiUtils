@@ -1,5 +1,9 @@
 ﻿# Changelog
 
+## 1.26.0
+
+- New, off by default: Buff Thanks does `/thank` at strangers and party members who give you a buff of 5 minutes or longer, at most once every 5 minutes per player. Turn it on from the main settings page or with `/espiutils thanks on`.
+
 ## 1.25.0
 
 - Boosh: WoW Forever silently blocks addons from posting to guild chat while it is linked to Discord. When that happens on level up, a second alert offers to post it: click it, then press Enter. "Story to guild" opens the chat box with the story filled in.

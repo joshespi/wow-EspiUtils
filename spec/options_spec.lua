@@ -190,12 +190,13 @@ describe("settings pages", function()
             addon.QuestSort = Recorder("QuestSort", { enabled = false, order = "desc" })
             addon.Materials = Recorder("Materials", { enabled = true, showPanel = true })
             addon.Bewsh = Recorder("Bewsh", { enabled = false }, { Story = "Story." })
+            addon.Thanks = Recorder("Thanks", { enabled = true })
             addon.General = Recorder("General", { sound = true, clickFix = true }, { MAX_SNOOZE = 60,
                 SoundLabel = function() return "Raid warning" end,
                 GetSnooze = function() return 5 end })
             addon.MinimapButton = Recorder("MinimapButton", { hide = false })
             addon.Banner = Recorder("Banner")
-            for _, key in ipairs({ "rebuff", "timed", "quests", "materials", "bewsh", "minimap" }) do
+            for _, key in ipairs({ "rebuff", "timed", "quests", "materials", "bewsh", "thanks", "minimap" }) do
                 addon.ready[key] = true
             end
             addon.InitializeOptions()
@@ -234,8 +235,9 @@ describe("settings pages", function()
                 ["Quest Tracker"] = { false, true },
                 ["Raw Materials"] = { true, true, false, false, false, false },
                 ["Boosh (Level Up)"] = { false, false, false },
+                ["Buff Thanks"] = { true },
                 -- the feature rows, then the reminder options and the minimap button
-                ["Espi Utils"] = { false, true, true, true, true, false, false, true, false,
+                ["Espi Utils"] = { false, true, true, true, true, false, false, true, false, true,
                     true, false, false, false, true, true },
             }) do
                 local ticked = {}
@@ -249,6 +251,7 @@ describe("settings pages", function()
             assert.same({ "QuestSort.SetOrder", "asc" }, Click(Show("Quest Tracker", "CheckButton")[2], false))
             assert.same({ "Materials.Set", "countBank", true }, Click(Show("Raw Materials", "CheckButton")[3], true))
             assert.same({ "Bewsh.Set", "guild", true }, Click(Show("Boosh (Level Up)", "CheckButton")[2], true))
+            assert.same({ "Thanks.SetEnabled", false }, Click(Show("Buff Thanks", "CheckButton")[1], false))
             local main = Show("Espi Utils", "CheckButton")
             local function Labelled(label)
                 for _, check in ipairs(main) do
@@ -284,6 +287,7 @@ describe("settings pages", function()
                 ["Quest Tracker"] = { "QuestSort.SetEnabled", false },
                 ["Raw Materials"] = { "Materials.SetEnabled", false },
                 ["Boosh"] = { "Bewsh.Set", "enabled", false },
+                ["Buff Thanks"] = { "Thanks.SetEnabled", false },
             }) do
                 local check = Feature(name).check
                 check:SetChecked(false)
@@ -297,11 +301,12 @@ describe("settings pages", function()
 
         it("opens each feature's page", function()
             ShowFeatures()
-            for _, name in ipairs({ "Food Reminder", "Water", "Custom reminders", "Mouseover Macros", "Boosh" }) do
+            for _, name in ipairs({ "Food Reminder", "Water", "Custom reminders", "Mouseover Macros", "Boosh",
+                "Buff Thanks" }) do
                 Feature(name).open:Fire("OnClick")
             end
             assert.same({ "Food Reminder", "Timed Reminders", "Timed Reminders", "Mouseover Macros",
-                "Boosh (Level Up)" }, opened)
+                "Boosh (Level Up)", "Buff Thanks" }, opened)
             assert.is_nil(Feature("Custom reminders").check)
             assert.is_nil(Feature("Mouseover Macros").check)
         end)
@@ -342,7 +347,7 @@ describe("settings pages", function()
             Show("Espi Utils", "Frame")
             local ready = addon.ready
             -- The help lines read these while loading; a Recorder would answer with a function.
-            for _, key in ipairs({ "Rebuff", "Timed", "QuestSort", "Materials", "Bewsh" }) do addon[key].Usage = "" end
+            for _, key in ipairs({ "Rebuff", "Timed", "QuestSort", "Materials", "Bewsh", "Thanks" }) do addon[key].Usage = "" end
             assert(loadfile("EspiUtils.lua"))("EspiUtils", addon)
             addon.ready = ready
             addon.HandleFoodCommand = function(action) addon.Food.SetEnabled(action == "on") end
@@ -764,6 +769,8 @@ describe("modules on a client without their functions", function()
             commands = { "mats", "mats on", "mats list", "mats status", "mats copy" } },
         { key = "mouseover", page = "Mouseover Macros", title = "Mouseover Macros is", needs = "it needs.",
             commands = { "mouseover", "mouseover add Renew", "mo sync" } },
+        { key = "thanks", page = "Buff Thanks", title = "Buff Thanks are", needs = "they need.",
+            commands = { "thanks", "thanks on", "thank status" } },
     }
 
     before_each(function()
@@ -803,6 +810,7 @@ describe("modules on a client without their functions", function()
             assert(loadfile(file))("EspiUtils", addon)
         end
         helpers.LoadMaterials(addon)
+        assert(loadfile("Thanks.lua"))("EspiUtils", addon)
         assert(loadfile("MouseoverMacros.lua"))("EspiUtils", addon)
         LoadOptions(addon)
         assert(loadfile("EspiUtils.lua"))("EspiUtils", addon)
